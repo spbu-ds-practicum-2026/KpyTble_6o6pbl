@@ -1,0 +1,811 @@
+openapi: 3.1.0
+info:
+  title: Plotina — общий контракт REST и WebSocket
+  version: 2.0.0
+  description: |
+    Целевой контракт после согласования, а не описание уже готовой реализации.
+    Включает прежние команды docs/api-contract.md и обсуждённые дополнения.
+    REST описан стандартным OpenAPI. Сообщения /ws описаны в x-websocket
+    со ссылками на components/schemas: это расширение, обычные OpenAPI-клиенты
+    не генерируют из него поддержку WebSocket автоматически.
+    Клиент обращается только к Gateway. Внутренние операции имеют собственный
+    servers и помечены x-internal; их нельзя публиковать через Gateway.
+    Room Service хранит комнату, роли, сессии, очередь, воспроизведение и флаг
+    цензуры. Chat Service хранит сообщения, словарь цензуры и результаты отправки.
+servers:
+  - url: http://localhost:8080
+    description: API Gateway
+security:
+  - sessionToken: []
+tags:
+  - name: Entry
+  - name: WebSocket
+  - name: Room internal
+  - name: Chat internal
+paths:
+  /rooms:
+    servers:
+      - url: http://localhost:8080
+        description: Client → Gateway
+      - url: http://localhost:8000
+        description: Gateway → Room Service (тот же контракт)
+    post:
+      tags: [Entry]
+      operationId: createRoom
+      summary: Создать комнату и сессию ведущего
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateRoom'}
+            example: {display_name: Alice, control_mode: host_only}
+      responses:
+        '201':
+          description: Новая комната и секретный токен только для этой вкладки
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EntryResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/join:
+    servers:
+      - url: http://localhost:8080
+        description: Client → Gateway
+      - url: http://localhost:8000
+        description: Gateway → Room Service
+    post:
+      tags: [Entry]
+      operationId: joinRoom
+      summary: Создать нового участника по коду приглашения
+      description: |
+        Не использовать для F5 и восстановления сокета: они используют прежний token.
+        Фронт извлекает код из /rooms/{code}, ?invite={code} или ?code={code},
+        запрашивает имя и отправляет сюда именно код, а не полную ссылку.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/JoinRoom'}
+            example: {invite_code: AbCdEf_12345, display_name: Bob}
+      responses:
+        '201':
+          description: Новая сессия участника
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EntryResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /ws:
+    get:
+      tags: [WebSocket]
+      operationId: openRoomSocket
+      summary: Открыть WebSocket; затем отправить getState с token
+      description: |
+        Сам upgrade не авторизует участника. Первое пользовательское сообщение
+        содержит token; клиент при подключении и переподключении отправляет getState.
+        Новый необязательный roomId в getState — подсказка маршрутизации после
+        перезапуска Gateway; Room Service обязательно проверяет token и комнату.
+        Секреты в URL и рассылках не передаются. Полный протокол — x-websocket.
+      security: []
+      responses:
+        '101': {description: Switching Protocols; далее JSON-сообщения WebSocket}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/{room_id}:
+    servers: [{url: 'http://localhost:8000', description: Room Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    get:
+      tags: [Room internal]
+      operationId: getRoomState
+      summary: Получить актуальный полный снимок
+      description: Чтение не меняет state_version; position_seconds вычисляется на момент снимка.
+      responses:
+        '200': {$ref: '#/components/responses/State'}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/{room_id}/commands:
+    servers: [{url: 'http://localhost:8000', description: Room Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    post:
+      tags: [Room internal]
+      operationId: executeRoomCommand
+      summary: Атомарно проверить права, выполнить и сохранить результат команды
+      description: |
+        Gateway переводит WS type и commandId по x-websocket.room-command-mapping.
+        Повтор command_id с теми же отправителем и параметрами возвращает прежний
+        результат и duplicate=true. Изменённые параметры — command_id_conflict.
+        Проверка прав, изменение, версия и результат — одна транзакция под
+        последовательной обработкой комнаты. Старый снимок повтора не рассылается
+        как новое состояние. Результаты хранятся в течение жизни комнаты.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RoomCommand'}
+            examples:
+              playpause: {value: {command_id: cmd-1, type: playpause, payload: {}}}
+              next: {value: {command_id: cmd-2, type: next, payload: {}}}
+              seek: {value: {command_id: cmd-3, type: seek, payload: {position_seconds: 30}}}
+              add: {value: {command_id: cmd-4, type: add_video, payload: {url: 'https://rutube.ru/video/abc123/'}}}
+              remove: {value: {command_id: cmd-5, type: remove_video, payload: {video_id: video-1}}}
+              reorder: {value: {command_id: cmd-9, type: change_queue, payload: {video_ids: [video-2, video-1]}}}
+              legacySettings: {value: {command_id: cmd-11, type: set_control_mode, payload: {mode: all}}}
+              settings: {value: {command_id: cmd-12, type: set_settings, payload: {mode: host_only, censorship_enabled: true}}}
+              explicitPlayback: {value: {command_id: cmd-13, type: set_playback, payload: {is_playing: false}}}
+      responses:
+        '200':
+          description: Результат команды или его сохранённая копия
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoomCommandResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/{room_id}/connect:
+    servers: [{url: 'http://localhost:8000', description: Room Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    post:
+      tags: [Room internal]
+      operationId: connectParticipant
+      summary: Gateway подтверждает подключение существующего участника
+      description: |
+        Без тела. connected=true; отменить ожидающую передачу роли этого
+        отключения. Если роль уже передана, вернуть актуальную роль без отката.
+        Повтор при connected=true не меняет версию. Не создавать участника.
+      responses:
+        '200': {$ref: '#/components/responses/State'}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/{room_id}/disconnect:
+    servers: [{url: 'http://localhost:8000', description: Room Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    post:
+      tags: [Room internal]
+      operationId: disconnectParticipant
+      summary: Gateway сообщает об отсутствии актуального сокета
+      description: |
+        Без тела. connected=false, token остаётся действителен. При изменении
+        увеличить версию. Для ведущего начать 10 секунд ожидания с момента
+        обнаружения отключения; затем передать роль самому раннему подключённому.
+        Повтор не продлевает ожидание и не меняет версию. Не закрывать комнату
+        только из-за временного отключения. Gateway последовательно обрабатывает
+        connect/disconnect по токену и игнорирует закрытие заменённого сокета.
+      responses:
+        '200': {$ref: '#/components/responses/State'}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/{room_id}/leave:
+    servers: [{url: 'http://localhost:8000', description: Room Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    post:
+      tags: [Room internal]
+      operationId: leaveParticipant
+      summary: Явно выйти и завершить сессию
+      description: |
+        Без тела. Удалить участника из активного списка, аннулировать token,
+        увеличить версию, сразу передать роль самому раннему подключённому.
+        Если активных участников больше нет — закрыть комнату и остановить видео.
+        WS commandId связывает ответ, но дедупликация /commands сюда не относится.
+        При потере подтверждения недействительный token означает завершённую сессию;
+        клиент не должен автоматически вызывать joinRoom.
+      responses:
+        '200':
+          description: Сессия завершена
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LeaveResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /internal/rooms/{room_id}/membership:
+    servers: [{url: 'http://localhost:8000', description: Room Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    get:
+      tags: [Room internal]
+      operationId: getMembership
+      summary: Проверить отправителя и прочитать актуальную настройку цензуры
+      description: |
+        Chat Service передаёт исходный Bearer token. Room Service возвращает
+        серверные идентификатор, имя, роль, connected и censorship_enabled.
+        Для отсутствующего, чужого или завершённого токена — 401/403; не выдавать
+        успешный ответ с пустыми полями. Chat Service принимает новые сообщения
+        только от подключённого участника активной комнаты.
+      responses:
+        '200':
+          description: Проверенное членство и настройка из Room DB
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Membership'}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/{room_id}/messages:
+    servers: [{url: 'http://localhost:8001', description: Chat Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    post:
+      tags: [Chat internal]
+      operationId: sendChatMessage
+      summary: Проверить участника, отфильтровать и сохранить сообщение
+      description: |
+        Автор, имя и флаг цензуры берутся из membership, не из клиентского тела.
+        Для новой команды используется флаг, прочитанный при её проверке.
+        Сохранение текста, messageSeq и результата — одна транзакция.
+        Повтор возвращает сохранённый текст и номер без повторной фильтрации.
+        Сравнивать параметры повтора по исходному тексту, не по отфильтрованному.
+        Ошибка фильтрации — 503 censorship_unavailable, сообщение не публикуется.
+        Изменение флага не изменяет старые сообщения. Размер JSON — до 65536 байт.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SendChatMessage'}
+      responses:
+        '200':
+          description: Новое сообщение или сохранённый результат
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatCommandResult'}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      tags: [Chat internal]
+      operationId: getChatMessages
+      summary: Догрузить сообщения после номера, известного клиенту
+      description: |
+        Верхнюю границу определяет Chat Service. Возвращает сообщения строго
+        после afterSeq в возрастающем порядке до доступного хвоста, максимум
+        100 за ответ. messageSeq — последний зафиксированный номер на момент
+        чтения; hasMore=true означает повторить запрос после последнего номера
+        полученной страницы. Пустой массив допустим. Gateway не допускает
+        afterSeq ниже initialMessageSeq текущего сокета; внешнего API истории нет.
+      parameters:
+        - name: afterSeq
+          in: query
+          required: true
+          schema: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Страница сообщений; клиент не задаёт toSeq
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatMessages'}
+        default: {$ref: '#/components/responses/Error'}
+  /rooms/{room_id}/messages/seq:
+    servers: [{url: 'http://localhost:8001', description: Chat Service}]
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
+    get:
+      tags: [Chat internal]
+      operationId: getChatSeq
+      summary: Прежний запрос последнего номера; также нужен для начальной границы
+      description: Не создаёт чат и не меняет номер. 0 означает отсутствие сообщений.
+      responses:
+        '200':
+          description: Текущий номер
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatSequence'}
+        default: {$ref: '#/components/responses/Error'}
+
+x-behavior:
+  versions: |
+    state_version меняется при командах комнаты, изменении настроек (включая
+    цензуру), списка участников, подключённости и ролей. Повтор команды,
+    чтение и течение времени версию не меняют. Более новая версия заменяет
+    снимок; старая игнорируется; та же допускает коррекцию позиции видео.
+    Чат не меняет state_version: его порядок задаёт messageSeq.
+  permissions: |
+    host_only: воспроизведение и очередь доступны только host. all: host и member.
+    Настройки всегда меняет только текущий host. Проверка на сервере обязательна.
+    Фронт находит себя по participant.id из результата входа в state.participants
+    и берёт актуальную роль оттуда; имя может повторяться, токен другим не виден.
+  playback: |
+    nextVideo всегда выбирает следующее с позиции 0 на паузе, при отсутствии
+    следующего сбрасывает current_video_id/playback.video_id в null и ставит паузу.
+    Удаление текущего выбирает следующее по прежнему порядку на паузе; если его
+    нет — сброс, а не возврат к предыдущему. Перестановка текущего не меняет видео.
+    playpause атомарно переключает паузу, setPlayback явно задаёт is_playing.
+    seek сохраняет play/pause. Без текущего видео — no_current_video.
+  video_urls: |
+    Room Service окончательно проверяет домен rutube.ru/www.rutube.ru и форматы
+    http(s) /video/{id}/ и /play/embed/{id}/, в том числе private/{id} и query.
+    Поддерживаемые форматы сервера и клиента совпадают; query приватного доступа
+    не теряется при построении embed. title не входит в API. Проверка формата
+    не гарантирует существования или доступности видео; ошибку плеера показывают
+    локально и не подменяют ею состояние комнаты.
+  sessions: |
+    Каждая вкладка использует свою сессию; F5 не создаёт нового участника.
+    Фронт восстанавливает token, roomId и свой participant.id из sessionStorage,
+    открывает WS и отправляет getState; при другой комнате в URL показывает вход.
+    Временная ошибка сохраняет сессию и запускает повтор соединения; 401/403 или
+    закрытая комната прекращают восстановление и показывают причину. roomId —
+    только подсказка маршрутизации, Room Service проверяет принадлежность токена.
+    Gateway сериализует переходы соединения по токену, не позволяет позднему
+    close старого сокета вызвать disconnect нового; ошибка уведомления Room
+    повторяется с проверкой актуального состояния соединения. Явный leave
+    блокирует возобновление этого токена. Отказ Gateway обнаруживается клиентом
+    через heartbeat; после его перезапуска getState с roomId восстанавливает маршрут.
+    Полная сверка присутствия после аварии Gateway требует отдельной реализации;
+    обычный close/heartbeat сам по себе не уведомит Room Service при падении процесса.
+  chat_recovery: |
+    При каждом новом сокете получить новый initialMessageSeq. Только после его
+    установки принимать сообщения с большими номерами. Историю до границы и
+    сообщения за время отключения не загружать. afterSeq — последний непрерывно
+    показанный номер, не максимальный полученный. Буферизовать более поздние,
+    догружать пробелы и периодически проверять хвост через getChatMessages,
+    чтобы обнаружить потерю последнего сообщения. Повторы игнорировать по номеру.
+    Следующее собственное сообщение отправлять после подтверждения и отображения
+    предыдущего. Gateway буферизует рассылки во время получения начальной границы.
+  censorship: |
+    censorship_enabled по умолчанию false. Флаг хранится только в Room DB.
+    setSettings атомарно меняет переданные поля; отсутствующие не трогает.
+    Chat Service читает флаг через membership при новой отправке и хранит
+    обработанный текст и имя на момент отправки. Словарь находится в Chat DB.
+    Отдельных команд setCensorship и событий настройки чата нет.
+  partial_failures: |
+    Недоступность Chat Service не блокирует вход, getState, комнатные команды,
+    передачу роли и изменение настроек. Если при подключении нельзя получить
+    initialMessageSeq, отправить sendState без него, чат временно не показывать.
+    После восстановления получить новую границу и отправить sendState с ней;
+    сообщения периода недоступности не догружать. Внутренние запросы ограничены
+    таймаутами, повтор не означает новое действие. Room Service недоступен —
+    новые команды комнаты и проверка новых сообщений временно недоступны.
+  player_integration: |
+    Фронт читает фактическую позицию из player:currentTime и сопоставляет её
+    с актуальным серверным снимком, учитывая давность измерений. Не сравнивать
+    сервер только с расчётным временем после отправленной перемотки. После
+    загрузки и на паузе применять актуальные position_seconds и is_playing;
+    после готовности не проигрывать очередь устаревших команд синхронизации.
+    События рекламы player:rollState/adStart/adEnd и changeState требуют проверки
+    на текущем iframe. Во время рекламы не корректировать время контента, после
+    окончания и доступности ролика запросить getState, применить свежий снимок
+    и проверить фактическую позицию. Остальные участники продолжают смотреть.
+    Изменения встроенными кнопками при наличии прав превращать в setPlayback/seek;
+    не пересылать каждый currentTime как seek. События от собственных команд,
+    рекламы и буферизации не считать действиями пользователя; предотвращать
+    циклы и повторные команды. Без прав возвращать локальный плеер к серверу.
+    Надёжность различения событий проверить в браузере до объявления готовности.
+    При стабильном воспроизведении целевое расхождение — не более 2 секунд.
+
+x-websocket:
+  url: ws://localhost:8080/ws
+  encoding: JSON text frames
+  authentication: token в каждом пользовательском сообщении; pong без token
+  heartbeat:
+    serverType: pig
+    replyType: pong
+    correlation: pigId
+    intervalMs: 5000
+    responseTimeoutMs: 10000
+    description: Сохранено прежнее имя pig. Таймаут → закрыть сокет и обработать disconnect.
+  room-command-mapping:
+    playpause: playpause
+    setPlayback: set_playback
+    nextVideo: next
+    seek: seek
+    addVideo: add_video
+    removeVideo: remove_video
+    changeQueue: change_queue
+    setSettings: set_settings
+  routing:
+    setSettings: Старый payload с mode поддерживается через set_settings; REST set_control_mode остаётся совместимым.
+    leaveRoom: POST Room Service /rooms/{room_id}/leave
+    sendMessage: POST Chat Service /rooms/{room_id}/messages
+    getState: POST /connect при инициализации, затем GET Room Service /rooms/{room_id}
+    getChatSeq: GET Chat Service /rooms/{room_id}/messages/seq
+    getChatMessages: GET Chat Service /rooms/{room_id}/messages?afterSeq=...
+  clientMessages: {$ref: '#/components/schemas/ClientMessage'}
+  serverMessages: {$ref: '#/components/schemas/ServerMessage'}
+  examples:
+    reconnect: {type: getState, token: bob-token, roomId: 637c191e-49bf-453f-a335-5dc47b2ca6f8, payload: {}}
+    playpause: {type: playpause, commandId: cmd-1, token: alice-token, payload: {}}
+    nextVideo: {type: nextVideo, commandId: cmd-2, token: alice-token, payload: {}}
+    seek: {type: seek, commandId: cmd-3, token: alice-token, payload: {position_seconds: 30}}
+    addVideo: {type: addVideo, commandId: cmd-4, token: alice-token, payload: {url: 'https://rutube.ru/video/abc123/'}}
+    removeVideo: {type: removeVideo, commandId: cmd-5, token: alice-token, payload: {video_id: video-1}}
+    leaveRoom: {type: leaveRoom, commandId: cmd-6, token: alice-token, payload: {}}
+    sendMessage: {type: sendMessage, commandId: cmd-7, token: alice-token, payload: {text: 'Привет!'}}
+    changeQueue: {type: changeQueue, commandId: cmd-9, token: alice-token, payload: {video_ids: [video-2, video-1]}}
+    getChatSeq: {type: getChatSeq, token: alice-token, payload: {}}
+    legacySettings: {type: setSettings, commandId: cmd-11, token: alice-token, payload: {mode: all}}
+    censorship: {type: setSettings, commandId: cmd-12, token: alice-token, payload: {censorship_enabled: true}}
+    explicitPause: {type: setPlayback, commandId: cmd-13, token: alice-token, payload: {is_playing: false}}
+    recoverGap: {type: getChatMessages, token: alice-token, payload: {afterSeq: 10}}
+    heartbeat: {type: pig, pigId: pig-1}
+    heartbeatReply: {type: pong, pigId: pig-1}
+    chatSequence: {type: commandConfirm, messageSeq: 15}
+    recovered: {type: chatMessages, afterSeq: 10, messageSeq: 10, hasMore: false, messages: []}
+    left: {type: commandConfirm, commandId: cmd-6, left: true}
+    error: {type: commandConfirm, commandId: cmd-1, error: {code: host_only_mode, message: Управление доступно только ведущему}}
+
+components:
+  securitySchemes:
+    sessionToken:
+      type: http
+      scheme: bearer
+      description: Секретный токен сессии вкладки, выданный Room Service
+  parameters:
+    RoomID:
+      name: room_id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    State:
+      description: Актуальный снимок комнаты
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/RoomState'}
+    Error:
+      description: |
+        401 unauthorized; 403 wrong_room, host_only_mode, host_only_command,
+        participant_disconnected; 404 room_not_found; 409 no_current_video,
+        room_closed, command_id_conflict; 413 payload_too_large; 415 unsupported_media_type;
+        422 invalid_payload, invalid_video_url; 502 bad_gateway;
+        503 service_unavailable, censorship_unavailable; 504 gateway_timeout;
+        500 internal_error. WS передаёт тот же error внутри commandConfirm.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
+  schemas:
+    Empty:
+      type: object
+      additionalProperties: false
+    Token: {type: string, minLength: 1, writeOnly: true}
+    CommandID: {type: string, minLength: 1, maxLength: 128}
+    ControlMode: {type: string, enum: [host_only, all]}
+    Participant:
+      type: object
+      additionalProperties: false
+      required: [id, display_name, role, connected]
+      properties:
+        id: {type: string, format: uuid, description: Стабильный публичный ID; не token}
+        display_name: {type: string, minLength: 1, maxLength: 100}
+        role: {type: string, enum: [host, member]}
+        connected: {type: boolean}
+    Video:
+      type: object
+      additionalProperties: false
+      required: [id, url, position]
+      properties:
+        id: {type: string}
+        url: {type: string, format: uri}
+        position: {type: integer, minimum: 0}
+    Playback:
+      type: object
+      additionalProperties: false
+      required: [video_id, position_seconds, is_playing]
+      properties:
+        video_id: {type: [string, 'null']}
+        position_seconds: {type: number, minimum: 0}
+        is_playing: {type: boolean}
+    RoomState:
+      type: object
+      additionalProperties: false
+      required: [status, control_mode, censorship_enabled, state_version, current_video_id, playback, queue, participants]
+      properties:
+        status: {type: string, enum: [active, closed]}
+        control_mode: {$ref: '#/components/schemas/ControlMode'}
+        censorship_enabled: {type: boolean, default: false}
+        state_version: {type: integer, minimum: 1}
+        current_video_id: {type: [string, 'null']}
+        playback: {$ref: '#/components/schemas/Playback'}
+        queue: {type: array, items: {$ref: '#/components/schemas/Video'}}
+        participants:
+          type: array
+          description: Активные сессии, включая временно отключённые; список онлайн фильтруется по connected
+          items: {$ref: '#/components/schemas/Participant'}
+      example:
+        status: active
+        control_mode: host_only
+        censorship_enabled: false
+        state_version: 3
+        current_video_id: video-1
+        playback: {video_id: video-1, position_seconds: 30, is_playing: false}
+        queue: [{id: video-1, url: 'https://rutube.ru/video/abc123/', position: 0}]
+        participants:
+          - {id: 4452c2ec-24aa-48eb-934f-12f3869e53f1, display_name: Alice, role: host, connected: true}
+    CreateRoom:
+      type: object
+      additionalProperties: false
+      required: [display_name, control_mode]
+      properties:
+        display_name: {type: string, minLength: 1, maxLength: 100}
+        control_mode: {$ref: '#/components/schemas/ControlMode'}
+      description: Имя обрезается по краям и не может состоять только из пробелов; цензура изначально выключена.
+    JoinRoom:
+      type: object
+      additionalProperties: false
+      required: [invite_code, display_name]
+      properties:
+        invite_code: {type: string, pattern: '^[A-Za-z0-9_-]{1,32}$'}
+        display_name: {type: string, minLength: 1, maxLength: 100}
+    EntryResult:
+      type: object
+      additionalProperties: false
+      required: [room_id, invite_code, invite_link, token, participant, state]
+      properties:
+        room_id: {type: string, format: uuid}
+        invite_code: {type: string}
+        invite_link: {type: string, format: uri}
+        token: {type: string, minLength: 1, description: Только в приватном ответе создателю сессии}
+        participant: {$ref: '#/components/schemas/Participant'}
+        state: {$ref: '#/components/schemas/RoomState'}
+    SeekPayload:
+      type: object
+      additionalProperties: false
+      required: [position_seconds]
+      properties:
+        position_seconds: {type: number, minimum: 0}
+    PlaybackPayload:
+      type: object
+      additionalProperties: false
+      required: [is_playing]
+      properties:
+        is_playing: {type: boolean}
+    AddVideoPayload:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: {type: string, format: uri}
+    RemoveVideoPayload:
+      type: object
+      additionalProperties: false
+      required: [video_id]
+      properties:
+        video_id: {type: string, minLength: 1}
+    QueuePayload:
+      type: object
+      additionalProperties: false
+      required: [video_ids]
+      properties:
+        video_ids:
+          type: array
+          uniqueItems: true
+          items: {type: string, minLength: 1}
+          description: Все ID существующей очереди, каждый ровно один раз; текущее видео не меняется
+    SettingsPayload:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        mode: {$ref: '#/components/schemas/ControlMode'}
+        censorship_enabled: {type: boolean}
+      description: Только текущий host; отсутствующие поля не меняются, оба переданных меняются атомарно
+    LegacyModePayload:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        mode: {$ref: '#/components/schemas/ControlMode'}
+    TextPayload:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string, minLength: 1}
+    AfterSeqPayload:
+      type: object
+      additionalProperties: false
+      required: [afterSeq]
+      properties:
+        afterSeq: {type: integer, minimum: 0}
+    RoomCommand:
+      type: object
+      additionalProperties: false
+      required: [command_id, type, payload]
+      properties:
+        command_id: {$ref: '#/components/schemas/CommandID'}
+        type: {enum: [playpause, set_playback, next, seek, add_video, remove_video, change_queue, set_settings, set_control_mode]}
+        payload: {type: object}
+      allOf:
+        - if: {properties: {type: {enum: [playpause, next]}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/Empty'}}}
+        - if: {properties: {type: {const: set_playback}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/PlaybackPayload'}}}
+        - if: {properties: {type: {const: seek}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/SeekPayload'}}}
+        - if: {properties: {type: {const: add_video}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/AddVideoPayload'}}}
+        - if: {properties: {type: {const: remove_video}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/RemoveVideoPayload'}}}
+        - if: {properties: {type: {const: change_queue}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/QueuePayload'}}}
+        - if: {properties: {type: {const: set_settings}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/SettingsPayload'}}}
+        - if: {properties: {type: {const: set_control_mode}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/LegacyModePayload'}}}
+    RoomCommandResult:
+      type: object
+      additionalProperties: false
+      required: [command_id, duplicate, state]
+      properties:
+        command_id: {$ref: '#/components/schemas/CommandID'}
+        duplicate: {type: boolean}
+        state: {$ref: '#/components/schemas/RoomState'}
+    LeaveResult:
+      type: object
+      additionalProperties: false
+      required: [left]
+      properties:
+        left: {const: true}
+    Membership:
+      type: object
+      additionalProperties: false
+      required: [room_id, participant_id, display_name, role, connected, censorship_enabled]
+      properties:
+        room_id: {type: string, format: uuid}
+        participant_id: {type: string, format: uuid, description: Тот же ID, что Participant.id}
+        display_name: {type: string}
+        role: {type: string, enum: [host, member]}
+        connected: {type: boolean}
+        censorship_enabled: {type: boolean}
+    SendChatMessage:
+      type: object
+      additionalProperties: false
+      required: [command_id, text]
+      properties:
+        command_id: {$ref: '#/components/schemas/CommandID'}
+        text: {type: string, minLength: 1}
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      required: [message_id, messageSeq, participant_id, display_name, text, created_at]
+      properties:
+        message_id: {type: string}
+        messageSeq: {type: integer, minimum: 1}
+        participant_id: {type: string, format: uuid}
+        display_name: {type: string, description: Имя автора на момент отправки, сохраняется с сообщением}
+        text: {type: string, description: Уже обработанный сервером текст, одинаковый для всех}
+        created_at: {type: string, format: date-time}
+    ChatCommandResult:
+      type: object
+      additionalProperties: false
+      required: [command_id, duplicate, message]
+      properties:
+        command_id: {$ref: '#/components/schemas/CommandID'}
+        duplicate: {type: boolean}
+        message: {$ref: '#/components/schemas/ChatMessage'}
+    ChatSequence:
+      type: object
+      additionalProperties: false
+      required: [messageSeq]
+      properties:
+        messageSeq: {type: integer, minimum: 0}
+    ChatMessages:
+      type: object
+      additionalProperties: false
+      required: [afterSeq, messages, messageSeq, hasMore]
+      properties:
+        afterSeq: {type: integer, minimum: 0, description: Граница именно этого запроса}
+        messages: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ChatMessage'}}
+        messageSeq: {type: integer, minimum: 0, description: Хвост на момент чтения; не новая начальная граница}
+        hasMore: {type: boolean}
+    Error:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: {$ref: '#/components/schemas/Error'}
+    ClientMessage:
+      oneOf:
+        - $ref: '#/components/schemas/ClientCommand'
+        - $ref: '#/components/schemas/ClientRead'
+        - $ref: '#/components/schemas/Pong'
+    ClientCommand:
+      type: object
+      additionalProperties: false
+      required: [type, commandId, token, payload]
+      properties:
+        type: {enum: [playpause, setPlayback, nextVideo, seek, addVideo, removeVideo, changeQueue, setSettings, leaveRoom, sendMessage]}
+        commandId: {$ref: '#/components/schemas/CommandID'}
+        token: {$ref: '#/components/schemas/Token'}
+        payload: {type: object}
+      allOf:
+        - if: {properties: {type: {enum: [playpause, nextVideo, leaveRoom]}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/Empty'}}}
+        - if: {properties: {type: {const: setPlayback}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/PlaybackPayload'}}}
+        - if: {properties: {type: {const: seek}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/SeekPayload'}}}
+        - if: {properties: {type: {const: addVideo}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/AddVideoPayload'}}}
+        - if: {properties: {type: {const: removeVideo}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/RemoveVideoPayload'}}}
+        - if: {properties: {type: {const: changeQueue}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/QueuePayload'}}}
+        - if: {properties: {type: {const: setSettings}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/SettingsPayload'}}}
+        - if: {properties: {type: {const: sendMessage}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/TextPayload'}}}
+    ClientRead:
+      type: object
+      additionalProperties: false
+      required: [type, token, payload]
+      properties:
+        type: {enum: [getState, getChatSeq, getChatMessages]}
+        token: {$ref: '#/components/schemas/Token'}
+        roomId: {type: string, format: uuid, description: Только getState; подсказка для восстановления маршрута}
+        payload: {type: object}
+      allOf:
+        - if: {properties: {type: {enum: [getState, getChatSeq]}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/Empty'}}}
+        - if: {properties: {type: {const: getChatMessages}}}
+          then: {properties: {payload: {$ref: '#/components/schemas/AfterSeqPayload'}}}
+        - if: {properties: {type: {enum: [getChatSeq, getChatMessages]}}}
+          then: {not: {required: [roomId]}}
+    Pong:
+      type: object
+      additionalProperties: false
+      required: [type, pigId]
+      properties:
+        type: {const: pong}
+        pigId: {type: string, minLength: 1}
+    ServerMessage:
+      oneOf:
+        - $ref: '#/components/schemas/SendState'
+        - $ref: '#/components/schemas/SendMessage'
+        - $ref: '#/components/schemas/Pig'
+        - $ref: '#/components/schemas/CommandConfirm'
+        - $ref: '#/components/schemas/ChatMessagesEvent'
+    SendState:
+      type: object
+      additionalProperties: false
+      required: [type, state]
+      properties:
+        type: {const: sendState}
+        state: {$ref: '#/components/schemas/RoomState'}
+        initialMessageSeq: {type: integer, minimum: 0, description: Только инициализация чата текущего сокета, не обычная рассылка}
+    SendMessage:
+      type: object
+      additionalProperties: false
+      required: [type, message]
+      properties:
+        type: {const: sendMessage}
+        message: {$ref: '#/components/schemas/ChatMessage'}
+    Pig:
+      type: object
+      additionalProperties: false
+      required: [type, pigId]
+      properties:
+        type: {const: pig}
+        pigId: {type: string, minLength: 1}
+    CommandConfirm:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {const: commandConfirm}
+        commandId: {$ref: '#/components/schemas/CommandID'}
+        duplicate: {type: boolean}
+        state: {$ref: '#/components/schemas/RoomState'}
+        message: {$ref: '#/components/schemas/ChatMessage'}
+        left: {const: true}
+        messageSeq: {type: integer, minimum: 0}
+        error: {$ref: '#/components/schemas/Error'}
+      oneOf:
+        - required: [commandId, duplicate, state]
+          not: {anyOf: [{required: [message]}, {required: [left]}, {required: [messageSeq]}, {required: [error]}]}
+        - required: [commandId, duplicate, message]
+          not: {anyOf: [{required: [state]}, {required: [left]}, {required: [messageSeq]}, {required: [error]}]}
+        - required: [commandId, left]
+          not: {anyOf: [{required: [duplicate]}, {required: [state]}, {required: [message]}, {required: [messageSeq]}, {required: [error]}]}
+        - required: [messageSeq]
+          not: {anyOf: [{required: [commandId]}, {required: [duplicate]}, {required: [state]}, {required: [message]}, {required: [left]}, {required: [error]}]}
+        - required: [error]
+          not: {anyOf: [{required: [duplicate]}, {required: [state]}, {required: [message]}, {required: [left]}, {required: [messageSeq]}]}
+      description: Ошибки чтения могут быть без commandId; для getChatMessages держать не более одного запроса в полёте.
+    ChatMessagesEvent:
+      type: object
+      additionalProperties: false
+      required: [type, afterSeq, messages, messageSeq, hasMore]
+      properties:
+        type: {const: chatMessages}
+        afterSeq: {type: integer, minimum: 0}
+        messages: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ChatMessage'}}
+        messageSeq: {type: integer, minimum: 0}
+        hasMore: {type: boolean}
