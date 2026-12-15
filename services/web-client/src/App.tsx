@@ -3,7 +3,7 @@ import type { ControlMode, RoomBootstrap } from "./api/protocol";
 import { ApiError, createRoom, joinRoom } from "./api/restClient";
 import { RoomPage } from "./room/RoomPage";
 import { createDemoBootstrap } from "./room/demoBootstrap";
-import { clearSession, saveSession } from "./room/sessionStorage";
+import { clearSession, loadSession, saveSession } from "./room/sessionStorage";
 
 function getInviteCodeFromUrl(): string {
   const url = new URL(window.location.href);
@@ -35,13 +35,62 @@ function isDemoRequested(): boolean {
   );
 }
 
+function makeResumeBootstrap(
+  session: ReturnType<typeof loadSession>
+): RoomBootstrap | null {
+  if (!session) {
+    return null;
+  }
+
+  const inviteCode = session.inviteCode ?? "";
+  const inviteLink =
+    session.inviteLink ??
+    (inviteCode
+      ? `${window.location.origin}/?invite=${encodeURIComponent(inviteCode)}`
+      : window.location.href);
+
+  return {
+    session,
+    inviteCode,
+    inviteLink,
+    // Плейсхолдер. Фактическое состояние придёт через WS getState.
+    state: {
+      roomId: session.roomId,
+      status: "active",
+      controlMode: "host_only",
+      censorshipEnabled: false,
+      stateVersion: 0,
+      currentVideoId: null,
+      playback: {
+        videoId: null,
+        positionSeconds: 0,
+        isPlaying: false
+      },
+      queue: [],
+      participants: []
+    }
+  };
+}
+
 export default function App() {
   const [displayName, setDisplayName] = useState("Alice");
   const [inviteCode, setInviteCode] = useState(getInviteCodeFromUrl);
   const [controlMode, setControlMode] =
     useState<ControlMode>("host_only");
   const [bootstrap, setBootstrap] = useState<RoomBootstrap | null>(
-    () => (isDemoRequested() ? createDemoBootstrap() : null)
+    () => {
+      if (isDemoRequested()) {
+        return createDemoBootstrap();
+      }
+
+      // При переходе по приглашению в другую комнату не восстанавливаем
+      // старую сессию — пользователь явно хочет войти по коду.
+      if (getInviteCodeFromUrl()) {
+        return null;
+      }
+
+      return makeResumeBootstrap(loadSession());
+    }
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -96,36 +145,66 @@ export default function App() {
     await run(() => joinRoom(code, name));
   }
 
-  function handleLeave(): void {
+  function handleLeave(reason?: string): void {
     clearSession();
     setBootstrap(null);
+    if (reason) {
+      setError(reason);
+    }
   }
 
   if (bootstrap) {
     return (
-      <RoomPage bootstrap={bootstrap} onLeave={handleLeave} />
+      <RoomPage
+        bootstrap={bootstrap}
+        onLeave={handleLeave}
+        onSessionError={(message) => {
+          clearSession();
+          setBootstrap(null);
+          setError(message);
+        }}
+      />
     );
   }
 
   return (
     <main className="landing">
-      <section className="landing-card">
+      <section className="landing-card landing-card--beavers">
         <span className="corner corner--tl" aria-hidden="true" />
         <span className="corner corner--tr" aria-hidden="true" />
         <span className="corner corner--bl" aria-hidden="true" />
         <span className="corner corner--br" aria-hidden="true" />
 
-        <header className="landing-header">
-          <span className="eyebrow">
-            ПЛОТИНА // ПУЛЬТ СОВМЕСТНОГО ПРОСМОТРА
-          </span>
-          <h1>
-            ПЛОТИНА<span className="title-spark">✦</span>
-          </h1>
-          <p className="landing-tagline">
-            СМОТРИ ВМЕСТЕ. УПРАВЛЯЙ КАК БОГ. НЕ ДАЙ ОЧЕРЕДИ
-            УЛЕТЕТЬ В ЧЁРНУЮ ДЫРУ.
-          </p>
+        <header className="landing-header landing-header--beavers">
+          <div className="landing-header__copy">
+            <span className="eyebrow">
+              PLOTINA // WATCH PARTY CONTROL DECK
+            </span>
+            <h1>
+              PLOTINA<span className="title-spark">✦</span>
+            </h1>
+            <p className="landing-tagline">
+              СМОТРИ ВМЕСТЕ. УПРАВЛЯЙ КАК БОГ. НЕ ДАЙ ОЧЕРЕДИ
+              УЛЕТЕТЬ В ЧЁРНУЮ ДЫРУ.
+            </p>
+            <p className="beaver-motto">
+              Команда «Крутые бобры» на связи. Плотина держится.
+            </p>
+          </div>
+
+          <figure className="beaver-hero" aria-label="Крутые бобры">
+            <img
+              className="beaver-hero__art"
+              src="/beavers/angry-beavers.png"
+              alt="Норберт и Дэггетт — Крутые бобры"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
+            <figcaption className="beaver-hero__caption">
+              <span className="beaver-hero__names">Norbert &amp; Daggett</span>
+              <span className="beaver-hero__tag">крутые бобры одобряют</span>
+            </figcaption>
+          </figure>
         </header>
 
         {error && (

@@ -1,7 +1,7 @@
 export type ControlMode = "host_only" | "all";
 export type ParticipantRole = "host" | "member";
 
-/** Сетевые модели из api-contract.md (snake_case). */
+/** Сетевые модели из openapi.yaml (snake_case). */
 export interface ContractParticipant {
   id?: string;
   display_name: string;
@@ -24,6 +24,7 @@ export interface ContractQueueItem {
 export interface ContractRoomState {
   status: string;
   control_mode: ControlMode | string;
+  censorship_enabled?: boolean;
   state_version: number;
   current_video_id: string | null;
   playback: ContractPlayback;
@@ -43,11 +44,11 @@ export interface ContractRoomResponse {
 export interface ContractChatMessage {
   message_id: string;
   messageSeq: number;
-  participant_id: string;
+  participant_id?: string;
   text: string;
-  created_at: string;
-  // Не все бэкенды кладут сюда имя. Поддерживаем частые варианты полей,
-  // чтобы в чате не показывать голый UUID.
+  created_at?: string;
+  // Контракт требует display_name. Остальные поля — совместимость со старыми
+  // бэкендами, чтобы в чате не показывался голый UUID.
   display_name?: string;
   participant_name?: string;
   author_name?: string;
@@ -81,6 +82,22 @@ export interface SendChatMessage {
   message: ContractChatMessage;
 }
 
+export interface ChatMessagesEvent {
+  type: "chatMessages";
+  afterSeq: number;
+  messages: ChatMessage[];
+  messageSeq: number;
+  hasMore: boolean;
+}
+
+export interface ContractChatMessagesEvent {
+  type: "chatMessages";
+  afterSeq: number;
+  messages: ContractChatMessage[];
+  messageSeq: number;
+  hasMore: boolean;
+}
+
 export interface PigMessage {
   type: "pig";
   pigId: string;
@@ -90,7 +107,13 @@ export type ServerMessage =
   | CommandConfirmMessage
   | SendStateMessage
   | SendChatMessage
+  | ContractChatMessagesEvent
   | PigMessage;
+
+export interface SettingsPayload {
+  mode?: ControlMode;
+  censorship_enabled?: boolean;
+}
 
 /** Внутренние модели клиента. */
 export interface QueueItem {
@@ -116,6 +139,7 @@ export interface RoomState {
   roomId: string;
   status: string;
   controlMode: ControlMode | string;
+  censorshipEnabled: boolean;
   stateVersion: number;
   currentVideoId: string | null;
   playback: Playback;
@@ -129,6 +153,9 @@ export interface Session {
   displayName: string;
   participantId?: string;
   role: ParticipantRole | string;
+  // Нужны, чтобы после F5 отличить ту же комнату от приглашения в другую.
+  inviteCode?: string;
+  inviteLink?: string;
 }
 
 export interface ChatMessage {
@@ -180,6 +207,7 @@ export function normalizeRoomState(
     roomId,
     status: state.status ?? "active",
     controlMode: state.control_mode ?? "host_only",
+    censorshipEnabled: state.censorship_enabled === true,
     stateVersion: state.state_version,
     currentVideoId: state.current_video_id ?? null,
     playback: {
@@ -244,6 +272,27 @@ export function normalizeChatMessage(
   };
 }
 
+export function normalizeChatMessagesEvent(
+  event: ContractChatMessagesEvent
+): ChatMessagesEvent {
+  if (
+    !event ||
+    !Number.isInteger(event.afterSeq) ||
+    !Number.isInteger(event.messageSeq) ||
+    !Array.isArray(event.messages)
+  ) {
+    throw new Error("Gateway returned an invalid chat page");
+  }
+
+  return {
+    type: "chatMessages",
+    afterSeq: event.afterSeq,
+    messages: event.messages.map(normalizeChatMessage),
+    messageSeq: event.messageSeq,
+    hasMore: event.hasMore === true
+  };
+}
+
 export function normalizeBootstrap(
   response: ContractRoomResponse
 ): RoomBootstrap {
@@ -254,19 +303,25 @@ export function normalizeBootstrap(
     throw new Error("Gateway returned an invalid room response");
   }
 
+  const inviteCode = response.invite_code ?? "";
+  const inviteLink = response.invite_link ?? "";
+
   return {
     session: {
       token: response.token,
       roomId: response.room_id,
       displayName: response.participant?.display_name ?? "",
       participantId:
-        typeof response.participant?.id === "string"
+        typeof response.participant?.id === "string" &&
+        response.participant.id
           ? response.participant.id
           : undefined,
-      role: response.participant?.role ?? "member"
+      role: response.participant?.role ?? "member",
+      inviteCode,
+      inviteLink
     },
     state: normalizeRoomState(response.state, response.room_id),
-    inviteCode: response.invite_code ?? "",
-    inviteLink: response.invite_link ?? ""
+    inviteCode,
+    inviteLink
   };
 }

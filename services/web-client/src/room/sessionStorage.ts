@@ -30,7 +30,19 @@ export function loadSession(): Session | null {
       token: value.token,
       roomId: value.roomId,
       displayName: value.displayName,
-      role: value.role
+      participantId:
+        typeof value.participantId === "string" && value.participantId
+          ? value.participantId
+          : undefined,
+      role: value.role,
+      inviteCode:
+        typeof value.inviteCode === "string" && value.inviteCode
+          ? value.inviteCode
+          : undefined,
+      inviteLink:
+        typeof value.inviteLink === "string" && value.inviteLink
+          ? value.inviteLink
+          : undefined
     };
   } catch {
     clearSession();

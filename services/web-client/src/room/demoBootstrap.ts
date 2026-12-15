@@ -44,6 +44,7 @@ export function createDemoBootstrap(): RoomBootstrap {
       roomId: "DEMO-ROOM",
       status: "active",
       controlMode: "host_only",
+      censorshipEnabled: false,
       stateVersion: 7,
       currentVideoId: "demo-video-1",
       playback: {

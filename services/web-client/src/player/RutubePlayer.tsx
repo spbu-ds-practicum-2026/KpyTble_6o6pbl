@@ -10,37 +10,65 @@ interface RutubePlayerProps {
   canControl: boolean;
   demo: boolean;
   onPlayPause: () => void;
-  onSeekBy: (deltaSeconds: number) => void;
+  onSeek: (positionSeconds: number) => void;
+  onSetPlayback: (isPlaying: boolean) => void;
+  onRequestSync?: () => void;
 }
 
 interface PlayerMessage {
   type: string;
-  data: Record<string, unknown>;
+  data?: Record<string, unknown>;
 }
 
-/**
- * Gateway рассылает состояние раз в секунду. Если слать setCurrentTime при
- * каждом таком обновлении, iframe дёргается. Обычное расхождение в 1–2 секунды
- * игнорируем и ABS-перемотку делаем только при заметном скачке позиции.
- */
+interface RutubeIncoming {
+  type?: string;
+  data?: Record<string, unknown>;
+}
+
 const SYNC_JUMP_THRESHOLD_SECONDS = 2;
-const SYNC_EXPECTED_TOLERANCE_SECONDS = 0.75;
+const SYNC_EXPECTED_TOLERANCE_SECONDS = 0.9;
+const DRIFT_CHECK_MS = 1000;
 
 function formatClock(value: number): string {
   const safe = Math.max(0, value);
   const minutes = Math.floor(safe / 60);
   const seconds = Math.floor(safe % 60);
   const tenths = Math.floor((safe % 1) * 10);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(
+    2,
+    "0"
+  )}.${tenths}`;
+}
 
-  return `${String(minutes).padStart(2, "0")}:${String(
-    seconds
-  ).padStart(2, "0")}.${tenths}`;
+function isRutubeOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    return (
+      url.protocol === "https:" &&
+      (url.hostname === "rutube.ru" || url.hostname.endsWith(".rutube.ru"))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function numberFrom(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function stateFromPayload(data: Record<string, unknown> | undefined): string | null {
+  if (!data) return null;
+  const raw =
+    (typeof data.state === "string" && data.state) ||
+    (typeof data.playerState === "string" && data.playerState) ||
+    "";
+  return raw ? raw.toLowerCase() : null;
 }
 
 /**
- * Rutube-плеер внутри iframe слушает JSON в postMessage:
- * player:play / player:pause / player:setCurrentTime /
- * player:relativelySeek. Сообщения до player:ready складываем в очередь.
+ * Rutube iframe postMessage API (см. docs Rutube): player:play/pause/
+ * setCurrentTime/relativelySeek и события player:ready, player:currentTime,
+ * player:changeState, player:adStart/adEnd, player:rollState и т.п.
  */
 export function RutubePlayer({
   video,
@@ -50,48 +78,100 @@ export function RutubePlayer({
   canControl,
   demo,
   onPlayPause,
-  onSeekBy
+  onSeek,
+  onSetPlayback,
+  onRequestSync
 }: RutubePlayerProps) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const readyRef = useRef(false);
   const pendingRef = useRef<PlayerMessage[]>([]);
 
-  // Последняя позиция, которую мы реально выставили в iframe. Дальше плеер
-  // крутится сам, и мы сравниваем серверное время именно с этой точкой.
-  const lastAppliedPositionRef = useRef(positionSeconds);
-  const lastAppliedAtRef = useRef(performance.now());
-  const playingRef = useRef(isPlaying);
-  const previousIsPlayingRef = useRef(isPlaying);
-  const previousVideoIdRef = useRef<string | null | undefined>(undefined);
-  // Ожидаемая позиция после локальной перемотки: сервер ещё может не прислать
-  // подтверждение, поэтому ABS-синхронизацию на этот тик пропускаем.
-  const expectedPositionRef = useRef<number | null>(null);
+  const [displayPosition, setDisplayPosition] = useState(positionSeconds);
+  const [localPlaying, setLocalPlaying] = useState(isPlaying);
+  const [adActive, setAdActive] = useState(false);
+  const [durationSeconds, setDurationSeconds] = useState<number | null>(null);
 
-  const [displayPosition, setDisplayPosition] =
-    useState(positionSeconds);
+  const serverPosRef = useRef(positionSeconds);
+  const serverPosAtRef = useRef(performance.now());
+  const serverPlayingRef = useRef(isPlaying);
+
+  const localPosRef = useRef(positionSeconds);
+  const localPosAtRef = useRef(performance.now());
+  const localPlayingRef = useRef(isPlaying);
+  const hasLocalTimeRef = useRef(false);
+
+  const expectedSeekRef = useRef<{ position: number; at: number } | null>(null);
+  const lastVideoIdRef = useRef<string | null | undefined>(undefined);
+  const pendingServerSyncRef = useRef<{ pos: number; playing: boolean } | null>(null);
+  const lastSentPlaybackRef = useRef<{ value: boolean; at: number } | null>(null);
+  const suppressLocalCommandUntilRef = useRef(0);
+
+  const canControlRef = useRef(canControl);
+  const demoRef = useRef(demo);
+  const onSeekRef = useRef(onSeek);
+  const onSetPlaybackRef = useRef(onSetPlayback);
+  const onPlayPauseRef = useRef(onPlayPause);
+  const onRequestSyncRef = useRef(onRequestSync);
+
+  canControlRef.current = canControl;
+  demoRef.current = demo;
+  onSeekRef.current = onSeek;
+  onSetPlaybackRef.current = onSetPlayback;
+  onPlayPauseRef.current = onPlayPause;
+  onRequestSyncRef.current = onRequestSync;
+  localPlayingRef.current = localPlaying;
+  serverPlayingRef.current = isPlaying;
 
   const embedUrl = video ? getRutubeEmbedUrl(video.url) : null;
 
-  const sendPlayerMessage = useCallback(
-    (message: PlayerMessage): void => {
-      if (!readyRef.current) {
-        pendingRef.current.push(message);
-        return;
-      }
+  const sendPlayerMessage = useCallback((message: PlayerMessage): void => {
+    if (!readyRef.current) {
+      pendingRef.current.push(message);
+      return;
+    }
+    iframeRef.current?.contentWindow?.postMessage(
+      JSON.stringify(message),
+      "*"
+    );
+  }, []);
 
-      iframeRef.current?.contentWindow?.postMessage(
-        JSON.stringify(message),
-        "*"
-      );
+  const applyLocalPlayback = useCallback(
+    (playing: boolean) => {
+      setLocalPlaying(playing);
+      localPlayingRef.current = playing;
+      localPosAtRef.current = performance.now();
+      sendPlayerMessage({
+        type: playing ? "player:play" : "player:pause",
+        data: {}
+      });
     },
-    []
+    [sendPlayerMessage]
+  );
+
+  const applyLocalSeek = useCallback(
+    (position: number, syncServer: boolean) => {
+      const safe = Math.max(0, position);
+      const now = performance.now();
+      localPosRef.current = safe;
+      localPosAtRef.current = now;
+      hasLocalTimeRef.current = true;
+      setDisplayPosition(safe);
+      expectedSeekRef.current = { position: safe, at: now };
+      sendPlayerMessage({
+        type: "player:setCurrentTime",
+        data: { time: safe }
+      });
+      if (syncServer && !demoRef.current && canControlRef.current) {
+        suppressLocalCommandUntilRef.current = Date.now() + 1500;
+        onSeekRef.current(safe);
+      }
+    },
+    [sendPlayerMessage]
   );
 
   const flushPending = useCallback((): void => {
     readyRef.current = true;
-
     const pending = pendingRef.current.splice(0);
-
     for (const message of pending) {
       iframeRef.current?.contentWindow?.postMessage(
         JSON.stringify(message),
@@ -100,180 +180,321 @@ export function RutubePlayer({
     }
   }, []);
 
-  const localPositionAt = useCallback((now: number): number => {
-    const elapsed = playingRef.current
-      ? Math.max(0, (now - lastAppliedAtRef.current) / 1000)
-      : 0;
+  const applyServerSnapshot = useCallback(
+    (force: boolean) => {
+      if (!video) return;
+      if (adActive && !force) return;
 
-    return Math.max(0, lastAppliedPositionRef.current + elapsed);
-  }, []);
-
-  const applyAbsoluteSeek = useCallback(
-    (position: number, now: number): void => {
-      lastAppliedPositionRef.current = position;
-      lastAppliedAtRef.current = now;
-      expectedPositionRef.current = null;
-      setDisplayPosition(position);
-
-      sendPlayerMessage({
-        type: "player:setCurrentTime",
-        data: { time: position }
-      });
-    },
-    [sendPlayerMessage]
-  );
-
-  const applyRelativeSeek = useCallback(
-    (delta: number): void => {
       const now = performance.now();
-      const target = Math.max(0, localPositionAt(now) + delta);
+      const elapsed = serverPlayingRef.current
+        ? Math.max(0, (now - serverPosAtRef.current) / 1000)
+        : 0;
+      const desired = Math.max(0, serverPosRef.current + elapsed);
 
-      lastAppliedPositionRef.current = target;
-      lastAppliedAtRef.current = now;
-      expectedPositionRef.current = target;
-      setDisplayPosition(target);
+      const localElapsed = localPlayingRef.current
+        ? Math.max(0, (now - localPosAtRef.current) / 1000)
+        : 0;
+      const local = Math.max(0, localPosRef.current + localElapsed);
 
-      sendPlayerMessage({
-        type: "player:relativelySeek",
-        data: { time: delta }
-      });
-      onSeekBy(delta);
+      // Если мы сами только что перемотили — не дёргаем обратно, пока сервер
+      // не подтвердит близкую позицию.
+      const expected = expectedSeekRef.current;
+      if (expected && !force) {
+        const age = now - expected.at;
+        if (
+          age < 4000 &&
+          Math.abs(desired - expected.position) > SYNC_EXPECTED_TOLERANCE_SECONDS
+        ) {
+          return;
+        }
+        if (
+          Math.abs(desired - expected.position) <= SYNC_EXPECTED_TOLERANCE_SECONDS
+        ) {
+          expectedSeekRef.current = null;
+        } else if (age >= 4000) {
+          expectedSeekRef.current = null;
+        }
+      }
+
+      if (localPlayingRef.current !== serverPlayingRef.current || force) {
+        applyLocalPlayback(serverPlayingRef.current);
+      }
+
+      const drift = desired - local;
+      if (force || !hasLocalTimeRef.current || Math.abs(drift) > SYNC_JUMP_THRESHOLD_SECONDS) {
+        applyLocalSeek(desired, false);
+      } else {
+        setDisplayPosition(local);
+      }
     },
-    [localPositionAt, onSeekBy, sendPlayerMessage]
+    [adActive, applyLocalPlayback, applyLocalSeek, video]
   );
 
+  // Reset on video change.
   useEffect(() => {
     const videoId = video?.id ?? null;
+    if (videoId === lastVideoIdRef.current) return;
+    lastVideoIdRef.current = videoId;
+    readyRef.current = false;
+    pendingRef.current = [];
+    hasLocalTimeRef.current = false;
+    expectedSeekRef.current = null;
+    setAdActive(false);
+    setDurationSeconds(null);
 
-    if (videoId === previousVideoIdRef.current) {
+    localPosRef.current = positionSeconds;
+    localPosAtRef.current = performance.now();
+    setDisplayPosition(positionSeconds);
+    setLocalPlaying(isPlaying);
+    localPlayingRef.current = isPlaying;
+    pendingServerSyncRef.current = { pos: positionSeconds, playing: isPlaying };
+
+    // Команды пойдут в очередь до ready.
+    sendPlayerMessage({ type: "player:setCurrentTime", data: { time: positionSeconds } });
+    sendPlayerMessage({ type: isPlaying ? "player:play" : "player:pause", data: {} });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [video?.id]);
+
+  // Server state -> local player.
+  useEffect(() => {
+    serverPosRef.current = positionSeconds;
+    serverPosAtRef.current = performance.now();
+    serverPlayingRef.current = isPlaying;
+
+    if (!video) {
+      setDisplayPosition(positionSeconds);
+      setLocalPlaying(isPlaying);
       return;
     }
 
-    previousVideoIdRef.current = videoId;
-    readyRef.current = false;
-    pendingRef.current = [];
-
-    const now = performance.now();
-    lastAppliedPositionRef.current = positionSeconds;
-    lastAppliedAtRef.current = now;
-    expectedPositionRef.current = null;
-    setDisplayPosition(positionSeconds);
-
-    if (videoId !== null) {
-      sendPlayerMessage({
-        type: "player:setCurrentTime",
-        data: { time: positionSeconds }
-      });
+    if (!readyRef.current) {
+      pendingServerSyncRef.current = { pos: positionSeconds, playing: isPlaying };
+      return;
     }
-  }, [video?.id, positionSeconds, sendPlayerMessage]);
 
+    applyServerSnapshot(false);
+  }, [applyServerSnapshot, isPlaying, positionSeconds, video]);
+
+  // Periodic drift correction using actual local estimate (not "sent seek + elapsed" only).
   useEffect(() => {
-    function handleMessage(event: MessageEvent): void {
-      if (typeof event.data !== "string") {
+    if (demo || !video) return;
+    const timer = window.setInterval(() => {
+      if (!readyRef.current || adActive) return;
+      const now = performance.now();
+      const serverElapsed = serverPlayingRef.current
+        ? Math.max(0, (now - serverPosAtRef.current) / 1000)
+        : 0;
+      const desired = Math.max(0, serverPosRef.current + serverElapsed);
+
+      const localElapsed = localPlayingRef.current
+        ? Math.max(0, (now - localPosAtRef.current) / 1000)
+        : 0;
+      const local = Math.max(0, localPosRef.current + localElapsed);
+      setDisplayPosition(local);
+
+      const expected = expectedSeekRef.current;
+      if (expected && Math.abs(desired - expected.position) > SYNC_EXPECTED_TOLERANCE_SECONDS) {
         return;
       }
+      if (Math.abs(desired - local) > SYNC_JUMP_THRESHOLD_SECONDS) {
+        applyLocalSeek(desired, false);
+      }
+    }, DRIFT_CHECK_MS);
+    return () => window.clearInterval(timer);
+  }, [adActive, applyLocalSeek, demo, video]);
 
-      let message: { type?: string } | null = null;
+  // Demo local clock.
+  useEffect(() => {
+    if (!demo || !localPlaying) return;
+    const timer = window.setInterval(() => {
+      setDisplayPosition((value) => value + 0.1);
+      localPosRef.current += 0.1;
+      localPosAtRef.current = performance.now();
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [demo, localPlaying, video?.id]);
 
+  const handleLocalPlayPauseIntent = useCallback(() => {
+    if (demoRef.current) {
+      onPlayPauseRef.current();
+      return;
+    }
+    if (!canControlRef.current) {
+      // Без прав возвращаем локальное воспроизведение к серверному.
+      applyServerSnapshot(true);
+      return;
+    }
+    // Оптимистично применяем локально, сервер подтвердит sendState.
+    const next = !localPlayingRef.current;
+    suppressLocalCommandUntilRef.current = Date.now() + 1500;
+    lastSentPlaybackRef.current = { value: next, at: Date.now() };
+    // Не шлём лишний setPlayback, если это наш же ожидаемый переход.
+    onSetPlaybackRef.current(next);
+  }, [applyServerSnapshot]);
+
+  const handleLocalSeekIntent = useCallback(
+    (delta: number) => {
+      const now = performance.now();
+      const localElapsed = localPlayingRef.current
+        ? Math.max(0, (now - localPosAtRef.current) / 1000)
+        : 0;
+      const local = Math.max(0, localPosRef.current + localElapsed);
+      const target = Math.max(0, local + delta);
+
+      if (demoRef.current) {
+        applyLocalSeek(target, false);
+        onSeekRef.current(target);
+        return;
+      }
+      if (!canControlRef.current) {
+        applyServerSnapshot(true);
+        return;
+      }
+      if (adActive) return; // во время рекламы не корректируем контент.
+      applyLocalSeek(target, true);
+    },
+    [adActive, applyLocalSeek, applyServerSnapshot]
+  );
+
+  // Incoming messages from Rutube iframe.
+  useEffect(() => {
+    function handleMessage(event: MessageEvent): void {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      if (!isRutubeOrigin(event.origin)) return;
+      if (typeof event.data !== "string") return;
+
+      let message: RutubeIncoming | null = null;
       try {
-        message = JSON.parse(event.data) as { type?: string };
+        message = JSON.parse(event.data) as RutubeIncoming;
       } catch {
         return;
       }
+      const type = message?.type;
+      if (!type) return;
 
-      if (
-        (message?.type === "player:ready" ||
-          message?.type === "player:canPlay") &&
-        event.source === iframeRef.current?.contentWindow
-      ) {
+      if (type === "player:ready") {
         flushPending();
+        // После готовности применяем свежий снимок, а не старые локальные догадки.
+        const pending = pendingServerSyncRef.current;
+        if (pending) {
+          serverPosRef.current = pending.pos;
+          serverPosAtRef.current = performance.now();
+          serverPlayingRef.current = pending.playing;
+        }
+        applyServerSnapshot(true);
+        return;
+      }
+
+      // События рекламы: не трогаем контент во время рекламы.
+      if (type === "player:adStart") {
+        setAdActive(true);
+        return;
+      }
+      // Документированный Rutube API использует для рекламы player:rollState,
+      // но старые эмбеды иногда шлют adStart/adEnd — оставляем совместимость.
+      if (type === "player:adEnd" || type === "player:playComplete") {
+        if (adActive) {
+          setAdActive(false);
+          // После рекламы запрашиваем актуальный снимок. Плеер применит его,
+          // когда придёт свежий positionSeconds/isPlaying от сервера.
+          onRequestSyncRef.current?.();
+          window.setTimeout(() => onRequestSyncRef.current?.(), 300);
+          window.setTimeout(() => onRequestSyncRef.current?.(), 1000);
+        }
+        if (type === "player:adEnd") return;
+      }
+      if (type === "player:rollState") {
+        const state = stateFromPayload(message.data);
+        if (state === "play" || state === "start" || state === "playing") {
+          setAdActive(true);
+        } else if (state === "complete" || state === "close" || state === "error") {
+          setAdActive(false);
+          onRequestSyncRef.current?.();
+          window.setTimeout(() => onRequestSyncRef.current?.(), 300);
+          window.setTimeout(() => onRequestSyncRef.current?.(), 1000);
+        }
+        return;
+      }
+
+      if (type === "player:currentTime") {
+        const time = numberFrom(message.data?.time);
+        if (time !== null) {
+          // Обновляем фактическую локальную позицию только когда не в рекламе.
+          if (!adActive) {
+            localPosRef.current = Math.max(0, time);
+            localPosAtRef.current = performance.now();
+            hasLocalTimeRef.current = true;
+            setDisplayPosition(Math.max(0, time));
+          }
+        }
+        return;
+      }
+
+      if (type === "player:durationChange") {
+        const duration = numberFrom(message.data?.duration);
+        if (duration !== null && duration > 0) {
+          setDurationSeconds(duration);
+        }
+        return;
+      }
+
+      if (type === "player:changeState") {
+        const raw = stateFromPayload(message.data);
+        if (!raw) return;
+        // lockScreenOn/Off — заглушка/буферизация/ ADS, не пользовательская пауза.
+        if (raw === "lockscreenon" || raw === "lockscreenoff") return;
+        const playing =
+          raw === "playing" ? true : raw === "paused" || raw === "stopped" ? false : null;
+        if (playing === null) return;
+
+        // Игнорируем эхо наших собственных команд.
+        const lastSent = lastSentPlaybackRef.current;
+        if (
+          lastSent &&
+          Date.now() - lastSent.at < 2000 &&
+          lastSent.value === playing
+        ) {
+          return;
+        }
+
+        // Не считаем события рекламы/буферизации пользовательским действием.
+        if (adActive) return;
+
+        // Локальная реальность плеера.
+        localPlayingRef.current = playing;
+        setLocalPlaying(playing);
+        localPosAtRef.current = performance.now();
+
+        if (demoRef.current) return;
+        if (!canControlRef.current) {
+          // Зритель/без прав: вернуть к серверному.
+          if (playing !== serverPlayingRef.current) {
+            window.setTimeout(() => applyServerSnapshot(true), 0);
+          }
+          return;
+        }
+
+        // Если изменение не совпадает с сервером и не похоже на наше эхо —
+        // трактуем как действие пользователя встроенными кнопками Rutube.
+        if (Date.now() < suppressLocalCommandUntilRef.current) return;
+        if (playing !== serverPlayingRef.current) {
+          suppressLocalCommandUntilRef.current = Date.now() + 1500;
+          lastSentPlaybackRef.current = { value: playing, at: Date.now() };
+          onSetPlaybackRef.current(playing);
+        }
+        return;
       }
     }
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [flushPending]);
+  }, [adActive, applyServerSnapshot, flushPending]);
 
-  useEffect(() => {
-    const now = performance.now();
-
-    if (previousIsPlayingRef.current !== isPlaying) {
-      lastAppliedPositionRef.current = localPositionAt(now);
-      lastAppliedAtRef.current = now;
-      previousIsPlayingRef.current = isPlaying;
-      playingRef.current = isPlaying;
-    }
-
-    sendPlayerMessage({
-      type: isPlaying ? "player:play" : "player:pause",
-      data: {}
-    });
-  }, [isPlaying, video?.id, sendPlayerMessage, localPositionAt]);
-
-  useEffect(() => {
-    if (demo) {
-      return;
-    }
-
-    const videoId = video?.id ?? null;
-
-    if (videoId === null) {
-      setDisplayPosition(positionSeconds);
-      return;
-    }
-
-    const now = performance.now();
-    const expected = expectedPositionRef.current;
-
-    if (
-      expected !== null &&
-      Math.abs(positionSeconds - expected) <=
-        SYNC_EXPECTED_TOLERANCE_SECONDS
-    ) {
-      expectedPositionRef.current = null;
-      lastAppliedPositionRef.current = positionSeconds;
-      lastAppliedAtRef.current = now;
-      setDisplayPosition(positionSeconds);
-      return;
-    }
-
-    const local = localPositionAt(now);
-    const drift = positionSeconds - local;
-
-    if (Math.abs(drift) > SYNC_JUMP_THRESHOLD_SECONDS) {
-      applyAbsoluteSeek(positionSeconds, now);
-      return;
-    }
-
-    setDisplayPosition(local);
-  }, [
-    positionSeconds,
-    video?.id,
-    demo,
-    localPositionAt,
-    applyAbsoluteSeek
-  ]);
-
-  useEffect(() => {
-    if (!demo || !isPlaying) {
-      return;
-    }
-
-    const timer = window.setInterval(() => {
-      setDisplayPosition((value) => value + 0.1);
-    }, 100);
-
-    return () => window.clearInterval(timer);
-  }, [demo, isPlaying, video?.id]);
-
+  // Keyboard controls.
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent): void {
-      if (!canControl || event.repeat) {
-        return;
-      }
-
+      if (event.repeat) return;
       const target = event.target;
-
       if (
         target instanceof HTMLElement &&
         target.closest("input, textarea, select, [contenteditable='true']")
@@ -282,39 +503,27 @@ export function RutubePlayer({
       }
 
       if (event.code === "Space") {
-        // На кнопке/ссылке пробел уже вызывает их обычное действие.
         if (target instanceof HTMLElement && target.closest("button, a")) {
           return;
         }
-
         event.preventDefault();
-        onPlayPause();
+        handleLocalPlayPauseIntent();
         return;
       }
-
       if (event.key === "ArrowLeft") {
         event.preventDefault();
-        applyRelativeSeek(-10);
+        handleLocalSeekIntent(-10);
         return;
       }
-
       if (event.key === "ArrowRight") {
         event.preventDefault();
-        applyRelativeSeek(10);
+        handleLocalSeekIntent(10);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [canControl, onPlayPause, applyRelativeSeek]);
-
-  function handleSeekBy(delta: number): void {
-    applyRelativeSeek(delta);
-  }
-
-  function handlePlayPause(): void {
-    onPlayPause();
-  }
+  }, [handleLocalPlayPauseIntent, handleLocalSeekIntent]);
 
   const spinner = (
     <div className="player-caption">
@@ -328,7 +537,7 @@ export function RutubePlayer({
           <i />
           <i />
         </span>
-        LIVE SYNC
+        {adActive ? "AD" : "LIVE SYNC"}
       </span>
     </div>
   );
@@ -337,16 +546,12 @@ export function RutubePlayer({
     return (
       <section className="player-shell">
         {spinner}
-
         <div className="player-empty-state">
           <span className="player-empty-state__radar" aria-hidden="true">
             ◎
           </span>
           <h2>НЕТ СИГНАЛА</h2>
-          <p>
-            В очереди пока нет выбранного видео. Закиньте ссылку —
-            и экран оживёт.
-          </p>
+          <p>В очереди пока нет выбранного видео. Закиньте ссылку — и экран оживёт.</p>
         </div>
       </section>
     );
@@ -356,7 +561,6 @@ export function RutubePlayer({
     return (
       <section className="player-shell">
         {spinner}
-
         <div className="player-empty-state">
           <span className="player-empty-state__radar" aria-hidden="true">
             ⚠
@@ -371,12 +575,16 @@ export function RutubePlayer({
     );
   }
 
-  const progress = ((displayPosition % 300) / 300) * 100;
+  const shownPlaying = localPlaying;
+  const safeDuration =
+    durationSeconds !== null && durationSeconds > 0 ? durationSeconds : null;
+  const progress = safeDuration
+    ? Math.min(100, Math.max(0, (displayPosition / safeDuration) * 100))
+    : Math.min(100, Math.max(0, (displayPosition % 300) / 300 * 100));
 
   return (
     <section className="player-shell">
       {spinner}
-
       <div className="player-frame">
         <iframe
           ref={iframeRef}
@@ -386,17 +594,15 @@ export function RutubePlayer({
           allow="autoplay; fullscreen; picture-in-picture"
           allowFullScreen
         />
-
         <div className="player-vignette" aria-hidden="true" />
-
         <div className="player-hud">
           <button
             type="button"
             className="hud-button"
             title="Назад на 10 секунд"
             aria-label="Перемотать назад на 10 секунд"
-            onClick={() => handleSeekBy(-10)}
-            disabled={!canControl}
+            onClick={() => handleLocalSeekIntent(-10)}
+            disabled={!canControl && !demo}
           >
             ↺<small>10</small>
           </button>
@@ -404,12 +610,12 @@ export function RutubePlayer({
           <button
             type="button"
             className="hud-button hud-button--main"
-            title={isPlaying ? "Пауза" : "Воспроизвести"}
-            aria-label={isPlaying ? "Пауза" : "Воспроизвести"}
-            onClick={handlePlayPause}
-            disabled={!canControl}
+            title={shownPlaying ? "Пауза" : "Воспроизвести"}
+            aria-label={shownPlaying ? "Пауза" : "Воспроизвести"}
+            onClick={handleLocalPlayPauseIntent}
+            disabled={!canControl && !demo}
           >
-            {isPlaying ? "❚❚" : "▶"}
+            {shownPlaying ? "❚❚" : "▶"}
           </button>
 
           <button
@@ -417,27 +623,34 @@ export function RutubePlayer({
             className="hud-button"
             title="Вперёд на 10 секунд"
             aria-label="Перемотать вперёд на 10 секунд"
-            onClick={() => handleSeekBy(10)}
-            disabled={!canControl}
+            onClick={() => handleLocalSeekIntent(10)}
+            disabled={!canControl && !demo}
           >
             ↻<small>10</small>
           </button>
 
           <div className="player-hud__time">
             <strong>{formatClock(displayPosition)}</strong>
-            <span>{isPlaying ? "В ЭФИРЕ" : "ПАУЗА"}</span>
+            <span>{adActive ? "РЕКЛАМА" : shownPlaying ? "В ЭФИРЕ" : "ПАУЗА"}</span>
           </div>
         </div>
       </div>
 
-      <div className="player-timeline" aria-hidden="true">
+      <div
+        className="player-timeline"
+        aria-label="Прогресс просмотра"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={safeDuration ?? 300}
+        aria-valuenow={Math.min(displayPosition, safeDuration ?? 300)}
+      >
         <span style={{ width: `${progress}%` }} />
       </div>
 
       <div className="player-footer">
         <span>
-          СЕРВЕР: {formatClock(positionSeconds)} ·{" "}
-          {isPlaying ? "PLAY" : "PAUSE"}
+          СЕРВЕР: {formatClock(positionSeconds)}
+          {safeDuration ? ` / ${formatClock(safeDuration)}` : ""} · {isPlaying ? "PLAY" : "PAUSE"}
         </span>
         <span>Space / ← / → — управление с клавиатуры</span>
       </div>
