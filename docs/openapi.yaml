@@ -288,7 +288,8 @@ x-behavior:
     state_version меняется при командах комнаты, изменении настроек (включая
     цензуру), списка участников, подключённости и ролей. Повтор команды,
     чтение и течение времени версию не меняют. Более новая версия заменяет
-    снимок; старая игнорируется; та же допускает коррекцию позиции видео.
+    снимок; старая игнорируется; та же допускает коррекцию позиции видео только
+    по своевременному ответу на getState с совпадающим requestId.
     Чат не меняет state_version: его порядок задаёт messageSeq.
   permissions: |
     host_only: воспроизведение и очередь доступны только host. all: host и member.
@@ -330,8 +331,14 @@ x-behavior:
     показанный номер, не максимальный полученный. Буферизовать более поздние,
     догружать пробелы и периодически проверять хвост через getChatMessages,
     чтобы обнаружить потерю последнего сообщения. Повторы игнорировать по номеру.
-    Следующее собственное сообщение отправлять после подтверждения и отображения
-    предыдущего. Gateway буферизует рассылки во время получения начальной границы.
+    Следующее собственное сообщение отправлять после подтверждения по commandId
+    и отображения предыдущего. После переподключения и получения нового
+    initialMessageSeq повторить ожидающую команду с тем же commandId. Если
+    подтверждение этой команды возвращает messageSeq не больше initialMessageSeq,
+    завершить отправку и разрешить следующее сообщение без добавления старого
+    сообщения в ленту. Если номер больше начального, ждать его отображения в
+    общей последовательности. Рассылка не заменяет подтверждение по commandId.
+    Gateway буферизует рассылки во время получения начальной границы.
   censorship: |
     censorship_enabled по умолчанию false. Флаг хранится только в Room DB.
     setSettings атомарно меняет переданные поля; отсутствующие не трогает.
@@ -361,7 +368,12 @@ x-behavior:
     рекламы и буферизации не считать действиями пользователя; предотвращать
     циклы и повторные команды. Без прав возвращать локальный плеер к серверу.
     Надёжность различения событий проверить в браузере до объявления готовности.
-    При стабильном воспроизведении целевое расхождение — не более 2 секунд.
+    Целевые параметры клиентской сверки: getState раз в 1 секунду, ожидание
+    ответа не более 500 мс, коррекция при абсолютном отклонении больше 1 секунды.
+    После начальной синхронизации, при стабильном соединении без рекламы и
+    буферизации, отклонение каждого плеера от актуальной серверной позиции —
+    не более 2 секунд. Отсюда разница между двумя плеерами в один и тот же
+    момент — не более 4 секунд (2 + 2).
 
 x-websocket:
   url: ws://localhost:8080/ws
@@ -390,10 +402,22 @@ x-websocket:
     getState: POST /connect при инициализации, затем GET Room Service /rooms/{room_id}
     getChatSeq: GET Chat Service /rooms/{room_id}/messages/seq
     getChatMessages: GET Chat Service /rooms/{room_id}/messages?afterSeq=...
+  state-correlation: |
+    Для сверки плеера клиент отправляет getState с новым requestId. Gateway
+    возвращает тот же requestId в sendState только запрашивающему сокету.
+    Инициативные рассылки sendState не содержат requestId и не завершают ожидание.
+    Для сверки принимается только ответ на текущий запрос, полученный за 500 мс.
+    После таймаута ответ с этим requestId игнорируется, даже если уже отправлен
+    следующий запрос. Снимок с более старой state_version не применяется;
+    при одинаковой версии только своевременный ответ на getState может
+    корректировать позицию. getState без requestId остаётся допустимым для
+    совместимости, но не используется для сверки с таймаутом. requestId
+    не является commandId и не используется для идемпотентности.
   clientMessages: {$ref: '#/components/schemas/ClientMessage'}
   serverMessages: {$ref: '#/components/schemas/ServerMessage'}
   examples:
-    reconnect: {type: getState, token: bob-token, roomId: 637c191e-49bf-453f-a335-5dc47b2ca6f8, payload: {}}
+    reconnect: {type: getState, token: bob-token, requestId: state-1, roomId: 637c191e-49bf-453f-a335-5dc47b2ca6f8, payload: {}}
+    refreshState: {type: getState, token: bob-token, requestId: state-2, payload: {}}
     playpause: {type: playpause, commandId: cmd-1, token: alice-token, payload: {}}
     nextVideo: {type: nextVideo, commandId: cmd-2, token: alice-token, payload: {}}
     seek: {type: seek, commandId: cmd-3, token: alice-token, payload: {position_seconds: 30}}
@@ -730,6 +754,7 @@ components:
         type: {enum: [getState, getChatSeq, getChatMessages]}
         token: {$ref: '#/components/schemas/Token'}
         roomId: {type: string, format: uuid, description: Только getState; подсказка для восстановления маршрута}
+        requestId: {$ref: '#/components/schemas/StateRequestID'}
         payload: {type: object}
       allOf:
         - if: {properties: {type: {enum: [getState, getChatSeq]}}}
@@ -737,7 +762,15 @@ components:
         - if: {properties: {type: {const: getChatMessages}}}
           then: {properties: {payload: {$ref: '#/components/schemas/AfterSeqPayload'}}}
         - if: {properties: {type: {enum: [getChatSeq, getChatMessages]}}}
-          then: {not: {required: [roomId]}}
+          then:
+            not:
+              anyOf:
+                - required: [roomId]
+                - required: [requestId]
+    StateRequestID:
+      type: string
+      minLength: 1
+      description: Идентификатор запроса getState, уникальный в пределах WebSocket-соединения
     Pong:
       type: object
       additionalProperties: false
@@ -759,6 +792,9 @@ components:
       properties:
         type: {const: sendState}
         state: {$ref: '#/components/schemas/RoomState'}
+        requestId:
+          allOf: [{$ref: '#/components/schemas/StateRequestID'}]
+          description: Возвращается в прямом ответе на getState с requestId; отсутствует в рассылке
         initialMessageSeq: {type: integer, minimum: 0, description: Только инициализация чата текущего сокета, не обычная рассылка}
     SendMessage:
       type: object
