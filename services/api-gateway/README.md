@@ -17,7 +17,7 @@ cp config/local.properties.example config/local.properties
 Меняйте только **`config/local.properties`**, например:
 
 ```properties
-server.port=6767
+server.port=6769
 gateway.room-service-url=http://192.168.1.11:8000
 gateway.chat-service-url=http://192.168.1.12:8001
 gateway.allowed-origins=http://192.168.1.13:3000
@@ -43,10 +43,10 @@ Gateway → Frontend. Для страницы Gateway `/ws-test.html` настр
 Проверка с другого ноутбука:
 
 ```bash
-curl http://IP_GATEWAY:6767/health
+curl http://IP_GATEWAY:6769/health
 ```
 
-Затем откройте `http://IP_GATEWAY:6767/ws-test.html`: создайте комнату, подключите
+Затем откройте `http://IP_GATEWAY:6769/ws-test.html`: создайте комнату, подключите
 WebSocket, отправьте `getState` и `getChatSeq`. Создание проверяет HTTP-соединение
 с Room; начальный снимок WebSocket проверяет и Room, и Chat. `/health` проверяет
 только сам Gateway, а не доступность внутренних сервисов.
@@ -65,6 +65,23 @@ Gateway: `http://localhost:8080`, WebSocket: `/ws`, проверка проце�
 Порт меняется через `SERVER_PORT`. Таймаут внутренних запросов:
 `SERVICE_REQUEST_TIMEOUT_MS` (по умолчанию 3000).
 Ручная проверка: `http://localhost:8080/ws-test.html`.
+
+## Логи
+
+Gateway пишет в консоль и в `~/.plotina/logs/gateway.log`. Путь можно изменить
+через `GATEWAY_LOG_FILE` или `logging.file.name` в `config/local.properties`.
+Файлы ротируются ежедневно или при достижении 5 МБ, архивы хранятся до 7 дней
+и ограничены суммарным размером 35 МБ.
+
+```bash
+tail -f ~/.plotina/logs/gateway.log
+```
+
+В журнале видны подключения и результаты изменяющих WS-команд: тип команды,
+`commandId`, комната и ID сокета, а при успехе — версия состояния или номер
+сообщения, если применимо. Это журнал результатов, полученных Gateway, а не
+порядка применения команд внутри Room Service. Токены и тела запросов не
+записываются; штатные heartbeat и чтения состояния не засоряют журнал.
 
 ## REST
 

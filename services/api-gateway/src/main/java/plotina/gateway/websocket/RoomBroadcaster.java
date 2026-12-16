@@ -1,15 +1,18 @@
 package plotina.gateway.websocket;
 
 import java.io.IOException;
-import com.fasterxml.jackson.databind.JsonNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
+import plotina.gateway.websocket.SocketResponses.Event;
+import plotina.gateway.websocket.SocketResponses.Message;
+import plotina.gateway.websocket.SocketResponses.State;
 
 @Component
 public class RoomBroadcaster {
   private static final Logger log = LoggerFactory.getLogger(RoomBroadcaster.class);
+  private static final int CHAT_BUFFER_LIMIT = 256;
   private final ConnectionRegistry registry;
   private final WebSocketSender sender;
 
@@ -18,36 +21,34 @@ public class RoomBroadcaster {
     this.sender = sender;
   }
 
-  public void broadcast(String roomId, JsonNode message) {
+  public void broadcast(String roomId, State state) { broadcast(roomId, (Event) state); }
+  void broadcast(String roomId, Message message) { broadcast(roomId, (Event) message); }
+
+  private void broadcast(String roomId, Event event) {
     for (var connection : registry.findByRoom(roomId)) {
       synchronized (connection) {
-        if (!connection.socket.isOpen()) {
-          registry.remove(connection.socket.getId());
+        if (!registry.contains(connection) || !connection.socket.isOpen() || connection.deliveryFailed) continue;
+        if (event instanceof Message message && !connection.chatReady) {
+          // If the bounded buffer fills, the client can still retrieve the missing tail by afterSeq.
+          if (connection.chatInitializing && connection.pendingChat.size() < CHAT_BUFFER_LIMIT) {
+            connection.pendingChat.add(message);
+          }
           continue;
         }
+        if (!connection.ready || (event instanceof Message message
+            && message.message().messageSeq() <= connection.initialSeq)) continue;
         try {
-          if (!connection.ready || (!connection.chatReady
-              && "sendMessage".equals(message.path("type").asText()))) {
-            // Bounded initialization buffer; do not hold this lock during HTTP requests.
-            if (connection.pending.size() >= 256) {
-              connection.socket.close(CloseStatus.SESSION_NOT_RELIABLE);
-              registry.remove(connection.socket.getId());
-            } else connection.pending.add(message.deepCopy());
-          } else if (!isOldChat(connection, message)) {
-            sender.send(connection.socket, message);
-          }
-        } catch (IOException exception) {
+          sender.send(connection.socket, event);
+          continue;
+        } catch (IOException | IllegalStateException exception) {
+          connection.deliveryFailed = true;
           log.warn("WebSocket delivery failed for connection {}", connection.socket.getId());
-          registry.remove(connection.socket.getId());
-          try { connection.socket.close(CloseStatus.SERVER_ERROR); } catch (IOException ignored) { }
         }
       }
+      // Leave removal to the lifecycle handler (or heartbeat if the close callback does not run).
+      // Do not close while holding the connection monitor.
+      try { connection.socket.close(CloseStatus.SERVER_ERROR); }
+      catch (IOException | IllegalStateException ignored) { }
     }
-  }
-
-  static boolean isOldChat(ConnectionRegistry.Connection connection, JsonNode message) {
-    return "sendMessage".equals(message.path("type").asText())
-        && (!connection.chatReady
-            || message.path("message").path("messageSeq").asLong() <= connection.initialSeq);
   }
 }

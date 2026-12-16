@@ -15,7 +15,7 @@ class ServiceClientTest {
     server.createContext("/", exchange -> {
       headers.complete(exchange.getRequestHeaders());
       protocol.complete(exchange.getProtocol());
-      byte[] body = "{\"ok\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      byte[] body = "{\"left\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
       exchange.sendResponseHeaders(200, body.length);
       exchange.getResponseBody().write(body);
       exchange.close();
@@ -25,7 +25,7 @@ class ServiceClientTest {
       String url = "http://localhost:" + server.getAddress().getPort();
       var mapper = new ObjectMapper();
       var client = new ServiceClient(mapper, url, url, 1000);
-      client.room("POST", "/rooms", null, mapper.createObjectNode());
+      assertTrue(client.room("POST", "/rooms/a/leave", "token", null, ApiResponses.LeaveResult.class).left());
       assertEquals("HTTP/1.1", protocol.get());
       assertNull(headers.get().getFirst("Upgrade"));
       assertNull(headers.get().getFirst("HTTP2-Settings"));
@@ -46,9 +46,9 @@ class ServiceClientTest {
       var mapper = new ObjectMapper();
       var client = new ServiceClient(mapper, url, url, 100);
       GatewayException error = assertThrows(GatewayException.class,
-          () -> client.room("POST", "/commands", "token", mapper.createObjectNode().put("command_id", "same")));
+          () -> client.room("POST", "/commands", "token", mapper.createObjectNode().put("command_id", "same"), ApiResponses.RoomCommandResult.class));
       assertEquals(504, error.status());
-      assertEquals("gateway_timeout", error.error().path("code").asText());
+      assertEquals("gateway_timeout", error.error().code());
       assertEquals(1, requests.get());
     } finally { server.stop(0); }
   }
@@ -65,9 +65,9 @@ class ServiceClientTest {
     try {
       String url = "http://localhost:" + server.getAddress().getPort();
       var client = new ServiceClient(new ObjectMapper(), url, url, 1000);
-      var error = assertThrows(GatewayException.class, () -> client.room("GET", "/rooms/a", "token", null));
+      var error = assertThrows(GatewayException.class, () -> client.room("GET", "/rooms/a", "token", null, ApiResponses.RoomState.class));
       assertEquals(502, error.status());
-      assertEquals("bad_gateway", error.error().path("code").asText());
+      assertEquals("bad_gateway", error.error().code());
     } finally { server.stop(0); }
   }
 }

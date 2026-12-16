@@ -8,10 +8,14 @@ public final class ContractValidation {
   private ContractValidation() {}
 
   public static void fields(JsonNode node, String... fields) {
+    fields(node, Set.of(), fields);
+  }
+
+  public static void fields(JsonNode node, Set<String> optional, String... fields) {
     if (node == null || !node.isObject()) invalid("Expected a JSON object");
     Set<String> expected = Set.of(fields);
     node.fieldNames().forEachRemaining(field -> {
-      if (!expected.contains(field)) invalid("Unexpected field: " + field);
+      if (!expected.contains(field) && !optional.contains(field)) invalid("Unexpected field: " + field);
     });
     for (String field : fields) {
       if (!node.has(field)) invalid("Missing field: " + field);
@@ -40,7 +44,20 @@ public final class ContractValidation {
       case "addVideo" -> { fields(payload, "url"); text(payload, "url"); }
       case "removeVideo" -> { fields(payload, "video_id"); text(payload, "video_id"); }
       case "sendMessage" -> { fields(payload, "text"); text(payload, "text"); }
-      case "setSettings" -> { fields(payload, "mode"); mode(payload, "mode"); }
+      case "setPlayback" -> { fields(payload, "is_playing"); bool(payload, "is_playing"); }
+      case "setSettings" -> {
+        fields(payload, Set.of("mode", "censorship_enabled"));
+        if (payload.isEmpty()) invalid("At least one setting is required");
+        if (payload.has("mode")) mode(payload, "mode");
+        if (payload.has("censorship_enabled")) bool(payload, "censorship_enabled");
+      }
+      case "getChatMessages" -> {
+        fields(payload, "afterSeq");
+        JsonNode after = payload.path("afterSeq");
+        if (!after.isIntegralNumber() || !after.canConvertToLong() || after.longValue() < 0) {
+          invalid("afterSeq must be a non-negative integer");
+        }
+      }
       case "changeQueue" -> {
         fields(payload, "video_ids");
         JsonNode ids = payload.path("video_ids");
@@ -54,6 +71,10 @@ public final class ContractValidation {
       }
       default -> fields(payload);
     }
+  }
+
+  private static void bool(JsonNode node, String field) {
+    if (!node.path(field).isBoolean()) invalid("Expected a boolean: " + field);
   }
 
   public static void invalid(String message) { throw new GatewayException(422, "invalid_payload", message); }

@@ -8,10 +8,10 @@ import java.net.http.HttpTimeoutException;
 import java.io.IOException;
 import java.time.Duration;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import plotina.gateway.http.ApiResponses.ErrorResponse;
 
 /** No automatic mutation retries: a timeout does not imply the command was not committed. */
 @Component
@@ -36,15 +36,15 @@ public class ServiceClient {
         .connectTimeout(timeout).build();
   }
 
-  public JsonNode room(String method, String path, String token, JsonNode body) {
-    return request(roomUrl, method, path, token, body);
+  public <T> T room(String method, String path, String token, Object body, Class<T> responseType) {
+    return request(roomUrl, method, path, token, body, responseType);
   }
 
-  public JsonNode chat(String method, String path, String token, JsonNode body) {
-    return request(chatUrl, method, path, token, body);
+  public <T> T chat(String method, String path, String token, Object body, Class<T> responseType) {
+    return request(chatUrl, method, path, token, body, responseType);
   }
 
-  private JsonNode request(String base, String method, String path, String token, JsonNode body) {
+  private <T> T request(String base, String method, String path, String token, Object body, Class<T> responseType) {
     try {
       HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + path))
           .timeout(timeout).header("Accept", "application/json");
@@ -53,26 +53,17 @@ public class ServiceClient {
       request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
           : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
       HttpResponse<String> response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
-      JsonNode result;
-      try {
-        result = mapper.readTree(response.body());
-      } catch (IOException exception) {
-        throw new GatewayException(502, "bad_gateway", "Service returned invalid JSON");
-      }
-      if (result == null || !result.isObject()) {
-        throw new GatewayException(502, "bad_gateway", "Service returned an invalid response");
-      }
       if (response.statusCode() >= 400) {
-        JsonNode error = result.path("error");
-        if (!error.path("code").isTextual() || !error.path("message").isTextual()) {
+        var error = decode(response.body(), ErrorResponse.class).error();
+        if (error == null || error.code() == null || error.message() == null) {
           throw new GatewayException(502, "bad_gateway", "Service returned an invalid error");
         }
-        throw new GatewayException(response.statusCode(), error);
+        throw new GatewayException(response.statusCode(), error.code(), error.message());
       }
       if (response.statusCode() < 200 || response.statusCode() >= 300) {
         throw new GatewayException(502, "bad_gateway", "Unexpected service status");
       }
-      return result;
+      return decode(response.body(), responseType);
     } catch (HttpTimeoutException exception) {
       throw new GatewayException(504, "gateway_timeout", "Service request timed out; retry with the same commandId");
     } catch (InterruptedException exception) {
@@ -81,5 +72,15 @@ public class ServiceClient {
     } catch (IOException exception) {
       throw new GatewayException(502, "service_unavailable", "Service is unavailable");
     }
+  }
+
+  private <T> T decode(String body, Class<T> responseType) {
+    try {
+      T result = mapper.readValue(body, responseType);
+      if (result != null) return result;
+    } catch (IOException exception) {
+      throw new GatewayException(502, "bad_gateway", "Service response does not match the contract");
+    }
+    throw new GatewayException(502, "bad_gateway", "Service returned an empty response");
   }
 }
