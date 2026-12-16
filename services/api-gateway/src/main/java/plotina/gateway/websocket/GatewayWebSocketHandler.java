@@ -205,7 +205,11 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
             result.message().messageSeq(), result.duplicate());
         // A request already in flight during replacement can still have been committed.
         try { sendCurrent(connection, new ChatConfirm(commandId, result)); }
-        finally { broadcaster.broadcast(connection.roomId, new Message(result.message())); }
+        finally {
+          var event = new Message(result.message());
+          if (result.duplicate()) broadcaster.broadcastChatRetry(connection.roomId, event, connection);
+          else broadcaster.broadcast(connection.roomId, event);
+        }
       }
       default -> {
         var result = presence.onCurrent(connection, () -> services.room("POST", path + "/commands", connection.token,

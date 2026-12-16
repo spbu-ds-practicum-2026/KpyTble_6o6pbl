@@ -291,6 +291,46 @@ class ContractIntegrationTest {
     }
   }
 
+  @Test void chatRetryAtNewBaselineIsRebroadcastWithoutLeakingOldChatToNewMembers() throws Exception {
+    create("retry-writer");
+    create("retry-listener");
+    create("retry-newcomer");
+    String request = command("sendMessage", "retry-writer-token", "{\"text\":\"Привет!\"}");
+    try (Peer listener = connect()) {
+      initialize(listener, "retry-listener-token", 42);
+      JsonNode original;
+      try (Peer writer = connect()) {
+        initialize(writer, "retry-writer-token", 42);
+        writer.send(request);
+        original = listener.take();
+        assertEquals("sendMessage", original.path("type").asText());
+        assertEquals(43, original.path("message").path("messageSeq").asInt());
+        // The original writer disconnects without consuming the acknowledgement.
+      }
+      try (Peer writer = connect(); Peer newcomer = connect()) {
+        initialize(writer, "retry-writer-token", 43);
+        initialize(newcomer, "retry-newcomer-token", 43);
+        duplicate = true;
+        writer.send(request);
+        JsonNode confirmation = writer.take();
+        assertEquals("commandConfirm", confirmation.path("type").asText());
+        assertEquals("cmd-1", confirmation.path("commandId").asText());
+        assertTrue(confirmation.path("duplicate").asBoolean());
+        assertEquals(original.path("message"), confirmation.path("message"));
+        assertEquals(original, writer.take());
+        JsonNode event = listener.take();
+        // The original writer's disconnect can also publish the updated room state.
+        if ("sendState".equals(event.path("type").asText())) event = listener.take();
+        assertEquals(original, event);
+        JsonNode unexpected = newcomer.messages.poll(150, TimeUnit.MILLISECONDS);
+        if (unexpected != null && "sendState".equals(unexpected.path("type").asText())) {
+          unexpected = newcomer.messages.poll(150, TimeUnit.MILLISECONDS);
+        }
+        assertNull(unexpected);
+      }
+    }
+  }
+
   @Test void backendRejectionAndDuplicateStateAreNotBroadcast() throws Exception {
     create("retry");
     try (Peer peer = connect()) {
