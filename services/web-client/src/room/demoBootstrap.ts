@@ -37,6 +37,7 @@ export function createDemoBootstrap(): RoomBootstrap {
       token: "demo-token",
       roomId: "DEMO-ROOM",
       displayName: "Alice",
+      roomNameOwner: "Alice",
       participantId: "demo-alice",
       role: "host"
     },
@@ -55,7 +56,7 @@ export function createDemoBootstrap(): RoomBootstrap {
       queue: [
         {
           id: "demo-video-1",
-          url: "https://rutube.ru/video/e5c3a1b7d9f24d6c8a0b2e4f6d8c0a2b/",
+          url: "https://rutube.ru/video/b2ab1e47003602ca0f3307344adc09f0/",
           position: 0
         },
         {

@@ -470,7 +470,7 @@ select option {
   font-size: clamp(28px, 4vw, 46px);
   line-height: 1;
   letter-spacing: -1.5px;
-  text-transform: uppercase;
+  overflow-wrap: anywhere;
 }
 
 .room-identity h1 span {

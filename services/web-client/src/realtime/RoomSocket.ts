@@ -12,19 +12,15 @@ import {
   normalizeChatMessagesEvent,
   normalizeRoomState
 } from "../api/protocol";
-
-interface PendingCommand {
-  commandId: string;
-  type: string;
-  payload: object;
-}
+import { StateRequest, STATE_INTERVAL_MS } from "./stateSync";
 
 interface RoomSocketCallbacks {
   onStatusChange?: (status: ConnectionStatus) => void;
   onConnected?: () => void;
   onRoomState?: (
     state: RoomState,
-    initialMessageSeq?: number
+    initialMessageSeq?: number,
+    sampledAt?: number
   ) => void;
   onChatMessage?: (message: ChatMessage) => void;
   onChatMessages?: (event: ChatMessagesEvent) => void;
@@ -35,7 +31,6 @@ interface RoomSocketCallbacks {
 interface RoomSocketOptions {
   session: Session;
   callbacks?: RoomSocketCallbacks;
-  retryPendingCommands?: boolean;
   heartbeatTimeoutMs?: number;
 }
 
@@ -83,7 +78,6 @@ function getDefaultWsUrl(): string {
 export class RoomSocket {
   private readonly session: Session;
   private readonly callbacks: RoomSocketCallbacks;
-  private readonly retryPendingCommands: boolean;
   private readonly heartbeatTimeoutMs: number;
 
   private socket: WebSocket | null = null;
@@ -94,18 +88,12 @@ export class RoomSocket {
   private reconnectTimer: number | null = null;
   private pigTimeoutTimer: number | null = null;
 
-  private readonly pendingCommands = new Map<
-    string,
-    PendingCommand
-  >();
+  private readonly stateRequest = new StateRequest();
+  private stateTimer: number | null = null;
 
   constructor(options: RoomSocketOptions) {
     this.session = options.session;
     this.callbacks = options.callbacks ?? {};
-    // По умолчанию не переигрываем команды после реконнекта: это может
-    // привести к повторным действиям после разрыва. Можно включить env.
-    this.retryPendingCommands =
-      options.retryPendingCommands ?? false;
     this.heartbeatTimeoutMs =
       options.heartbeatTimeoutMs ?? 20_000;
   }
@@ -137,11 +125,9 @@ export class RoomSocket {
       this.setStatus("connected");
       this.resetPigWatchdog();
 
-      if (this.retryPendingCommands) {
-        this.resendPendingCommands();
-      }
-
       this.callbacks.onConnected?.();
+      this.getState();
+      this.stateTimer = window.setInterval(() => this.getState(), STATE_INTERVAL_MS);
     });
 
     socket.addEventListener("message", (event) => {
@@ -153,6 +139,7 @@ export class RoomSocket {
     });
 
     socket.addEventListener("error", () => {
+      if (socket !== this.socket || generation !== this.socketGeneration) return;
       this.callbacks.onError?.({
         code: "WEBSOCKET_ERROR",
         message: "Ошибка WebSocket-соединения"
@@ -166,6 +153,7 @@ export class RoomSocket {
 
       this.socket = null;
       this.clearPigWatchdog();
+      this.clearStatePolling();
 
       if (this.manuallyClosed) {
         this.setStatus("disconnected");
@@ -182,11 +170,16 @@ export class RoomSocket {
 
     this.clearReconnectTimer();
     this.clearPigWatchdog();
+    this.clearStatePolling();
 
     this.socket?.close(1000, "Client closed connection");
     this.socket = null;
 
     this.setStatus("disconnected");
+  }
+
+  reconnect(): void {
+    this.socket?.close(4001, "Retry room connection");
   }
 
   playpause(): string {
@@ -223,8 +216,8 @@ export class RoomSocket {
     return this.sendCommand("setSettings", payload);
   }
 
-  sendMessage(text: string): string {
-    return this.sendCommand("sendMessage", { text });
+  sendMessage(text: string, commandId?: string): string {
+    return this.sendCommand("sendMessage", { text }, commandId);
   }
 
   leaveRoom(): string {
@@ -232,13 +225,23 @@ export class RoomSocket {
   }
 
   getState(): void {
-    // roomId — подсказка маршрутизации при восстановлении после F5.
-    this.sendClientMessage({
-      type: "getState",
-      token: this.session.token,
-      roomId: this.session.roomId,
-      payload: {}
-    });
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    const requestId = newCommandId();
+    if (!this.stateRequest.start(requestId, performance.now())) return;
+    try {
+      this.sendClientMessage({
+        type: "getState", token: this.session.token,
+        roomId: this.session.roomId, requestId, payload: {}
+      });
+    } catch {
+      this.stateRequest.clear();
+    }
+  }
+
+  private clearStatePolling(): void {
+    if (this.stateTimer !== null) window.clearInterval(this.stateTimer);
+    this.stateTimer = null;
+    this.stateRequest.clear();
   }
 
   getChatSeq(): void {
@@ -257,27 +260,8 @@ export class RoomSocket {
     return this.sendCommand("setPlayback", { is_playing: isPlaying });
   }
 
-  private sendCommand(type: string, payload: object): string {
-    const commandId = newCommandId();
-
-    this.pendingCommands.set(commandId, {
-      commandId,
-      type,
-      payload
-    });
-
-    try {
-      this.sendClientMessage({
-        type,
-        token: this.session.token,
-        commandId,
-        payload
-      });
-    } catch (error) {
-      this.pendingCommands.delete(commandId);
-      throw error;
-    }
-
+  private sendCommand(type: string, payload: object, commandId = newCommandId()): string {
+    this.sendClientMessage({ type, token: this.session.token, commandId, payload });
     return commandId;
   }
 
@@ -315,16 +299,22 @@ export class RoomSocket {
         this.handlePig(message.pigId);
         return;
 
-      case "sendState":
-        this.handleSendState(message.state, message.initialMessageSeq);
+      case "sendState": {
+        const sampledAt = message.requestId === undefined
+          ? undefined
+          : this.stateRequest.accept(message.requestId, performance.now());
+        if (sampledAt !== null) {
+          this.handleSendState(message.state, message.initialMessageSeq, sampledAt);
+        }
         return;
+      }
 
       case "sendMessage":
         this.handleSendMessage(message.message);
         return;
 
       case "chatMessages":
-        this.handleChatMessages(message as unknown as Parameters<typeof normalizeChatMessagesEvent>[0]);
+        this.handleChatMessages(message);
         return;
 
       case "commandConfirm":
@@ -356,12 +346,14 @@ export class RoomSocket {
 
   private handleSendState(
     payload: Parameters<typeof normalizeRoomState>[0],
-    initialMessageSeq?: number
+    initialMessageSeq?: number,
+    sampledAt?: number
   ): void {
     try {
       this.callbacks.onRoomState?.(
         normalizeRoomState(payload, this.session.roomId),
-        initialMessageSeq
+        initialMessageSeq,
+        sampledAt
       );
     } catch (error) {
       this.callbacks.onError?.({
@@ -407,27 +399,7 @@ export class RoomSocket {
   }
 
   private handleCommandConfirm(confirm: CommandConfirmMessage): void {
-    if (typeof confirm.commandId === "string") {
-      this.pendingCommands.delete(confirm.commandId);
-    }
-
     this.callbacks.onCommandConfirm?.(confirm);
-  }
-
-  private resendPendingCommands(): void {
-    for (const pending of this.pendingCommands.values()) {
-      try {
-        this.sendClientMessage({
-          type: pending.type,
-          token: this.session.token,
-          commandId: pending.commandId,
-          payload: pending.payload
-        });
-      } catch {
-        // Соединение уже закрыто — команда останется в очереди
-        // и будет отправлена после следующего переподключения.
-      }
-    }
   }
 
   private resetPigWatchdog(): void {

@@ -73,6 +73,7 @@ export interface CommandConfirmMessage {
 
 export interface SendStateMessage {
   type: "sendState";
+  requestId?: string;
   initialMessageSeq?: number;
   state: ContractRoomState;
 }
@@ -151,6 +152,7 @@ export interface Session {
   token: string;
   roomId: string;
   displayName: string;
+  roomNameOwner?: string;
   participantId?: string;
   role: ParticipantRole | string;
   // Нужны, чтобы после F5 отличить ту же комнату от приглашения в другую.

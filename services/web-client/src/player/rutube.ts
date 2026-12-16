@@ -2,7 +2,6 @@ const titleCache = new Map<string, string | null>();
 
 interface RutubeLocation {
   videoId: string;
-  privateKey?: string;
   query: string;
 }
 
@@ -12,44 +11,8 @@ interface RutubeLocation {
  * Query приватного доступа (p=...) не теряем при построении embed.
  */
 function parseRutubeLocation(sourceUrl: string): RutubeLocation | null {
-  try {
-    const url = new URL(sourceUrl.trim());
-    if (url.hostname !== "rutube.ru" && url.hostname !== "www.rutube.ru") {
-      return null;
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      return null;
-    }
-
-    const parts = url.pathname.split("/").filter((p) => p.length > 0);
-    const kind = parts[0];
-    if (kind !== "video" && kind !== "play") return null;
-
-    let videoId: string | undefined;
-    let privateKey: string | undefined;
-    if (kind === "video") {
-      if (parts[1] === "private" && parts[2]) {
-        privateKey = parts[2];
-        videoId = parts[2];
-      } else {
-        videoId = parts[1];
-      }
-    } else {
-      // /play/embed/{id}
-      if (parts[1] !== "embed" || !parts[2]) return null;
-      if (parts[2] === "private" && parts[3]) {
-        privateKey = parts[3];
-        videoId = parts[3];
-      } else {
-        videoId = parts[2];
-      }
-    }
-
-    if (!videoId || !/^[A-Za-z0-9_-]+$/.test(videoId)) return null;
-    return { videoId, privateKey, query: url.search };
-  } catch {
-    return null;
-  }
+  const match = /^https?:\/\/(?:www\.)?rutube\.ru\/(?:video|play\/embed)\/(?:private\/)?([A-Za-z0-9_-]+)\/?(\?.*)?$/i.exec(sourceUrl.trim());
+  return match ? { videoId: match[1], query: match[2] ?? "" } : null;
 }
 
 export function getRutubeVideoId(sourceUrl: string): string | null {

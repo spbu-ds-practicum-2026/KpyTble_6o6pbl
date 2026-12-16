@@ -13,6 +13,9 @@ import {
   normalizeRoomState
 } from "../api/protocol";
 import { RoomSocket } from "../realtime/RoomSocket";
+import { userErrorMessage } from "../api/userError";
+import { positionAt, selectRoomState } from "../realtime/stateSync";
+import { ChatSync, CHAT_TAIL_INTERVAL_MS } from "./chatSync";
 import { DEMO_MESSAGES } from "./demoBootstrap";
 
 interface UseRoomControllerOptions {
@@ -26,12 +29,6 @@ function parseNumberEnv(
 ): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function shouldRetryPendingCommands(): boolean {
-  return (
-    import.meta.env.VITE_RETRY_PENDING_COMMANDS?.toLowerCase() === "true"
-  );
 }
 
 function toGatewayError(
@@ -80,6 +77,9 @@ export function useRoomController(
   const demoMessages = demo ? DEMO_MESSAGES : [];
 
   const [state, setState] = useState<RoomState>(bootstrap.state);
+  const [playbackSample, setPlaybackSample] = useState(() => ({
+    playback: bootstrap.state.playback, sampledAt: performance.now()
+  }));
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>(demo ? "connected" : "idle");
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -89,21 +89,20 @@ export function useRoomController(
   const [lastError, setLastError] =
     useState<GatewayError | null>(null);
   const [pendingChat, setPendingChat] = useState(false);
+  const [chatReady, setChatReady] = useState(demo);
   const [leaving, setLeaving] = useState(false);
 
   const socketRef = useRef<RoomSocket | null>(null);
   const stateRef = useRef(bootstrap.state);
-  const messagesRef = useRef<ChatMessage[]>([...demoMessages]);
-  const bufferRef = useRef<Map<number, ChatMessage>>(new Map());
-  const expectedSeqRef = useRef<number | null>(
-    demo
-      ? Math.max(...demoMessages.map((message) => message.messageSeq), 0) + 1
-      : null
-  );
-  const chatReadyRef = useRef(demo);
-  const chatRequestInFlightRef = useRef(false);
-  const lastChatRecoveryAtRef = useRef(0);
-  const pendingChatCommandRef = useRef<string | null>(null);
+  const sampledAtRef = useRef(playbackSample.sampledAt);
+  const [chat] = useState(() => {
+    const sync = new ChatSync();
+    if (demo) {
+      sync.reset(0);
+      demoMessages.forEach((message) => sync.receive(message));
+    }
+    return sync;
+  });
   const leavingCommandRef = useRef<string | null>(null);
   const onLeftRef = useRef(options.onLeft);
   const onSessionInvalidRef = useRef(options.onSessionInvalid);
@@ -120,186 +119,55 @@ export function useRoomController(
     };
     stateRef.current = next;
     setState(next);
+    if (patch.playback) {
+      sampledAtRef.current = performance.now();
+      setPlaybackSample({ playback: patch.playback, sampledAt: sampledAtRef.current });
+    }
   }, []);
 
-  const publishMessages = useCallback(() => {
-    setMessages([...messagesRef.current]);
-  }, []);
+  const setDemoPlayback = (isPlaying: boolean) => {
+    const playback = stateRef.current.playback;
+    const positionSeconds = positionAt(playback.positionSeconds, playback.isPlaying,
+      sampledAtRef.current, performance.now());
+    bumpState({ playback: { ...playback, positionSeconds, isPlaying } });
+  };
 
-  const updateChatGap = useCallback(() => {
-    const expected = expectedSeqRef.current;
-    if (expected === null || !chatReadyRef.current) {
-      setChatGap(null);
-      return;
-    }
-    if (bufferRef.current.size === 0) {
-      setChatGap(null);
-      return;
-    }
-    // Есть буферизованные сообщения — значит пропуск перед ними.
-    setChatGap(expected);
-  }, []);
+  const publishChat = useCallback(() => {
+    setMessages([...chat.messages]);
+    setChatGap(chat.gap);
+    setPendingChat(chat.pending !== null);
+    setChatReady(chat.initialSeq !== null);
+  }, [chat]);
 
-  const drainBuffer = useCallback(() => {
-    const expected = expectedSeqRef.current;
-    if (expected === null) return;
-
-    let next = expected;
-    let changed = false;
-
-    while (bufferRef.current.has(next)) {
-      const message = bufferRef.current.get(next)!;
-      bufferRef.current.delete(next);
-      messagesRef.current.push(message);
-      next += 1;
-      changed = true;
-    }
-
-    if (changed) {
-      expectedSeqRef.current = next;
-      publishMessages();
-    }
-
-    updateChatGap();
-  }, [publishMessages, updateChatGap]);
-
-  const acceptMessage = useCallback(
-    (message: ChatMessage) => {
-      const expected = expectedSeqRef.current;
-      if (expected === null) {
-        // До initialMessageSeq буферизуем только если уже готовы? Нет —
-        // по контракту до установки границы не принимаем "новые".
-        // Сохраним в буфер, drain произойдёт после установки границы.
-        bufferRef.current.set(message.messageSeq, message);
-        return;
-      }
-
-      // Старые/уже показанные — игнор.
-      if (message.messageSeq < expected) {
-        return;
-      }
-      if (bufferRef.current.has(message.messageSeq)) {
-        return;
-      }
-      if (
-        messagesRef.current.some(
-          (item) =>
-            item.messageId === message.messageId ||
-            item.messageSeq === message.messageSeq
-        )
-      ) {
-        return;
-      }
-
-      bufferRef.current.set(message.messageSeq, message);
-      drainBuffer();
-    },
-    [drainBuffer]
-  );
-
-  const resetChat = useCallback(
-    (initialMessageSeq: number | null) => {
-      // Новый сокет / новая граница: старый буфер невалиден.
-      messagesRef.current = [];
-      bufferRef.current.clear();
-      chatRequestInFlightRef.current = false;
-      lastChatRecoveryAtRef.current = 0;
-      if (initialMessageSeq === null || !Number.isInteger(initialMessageSeq)) {
-        chatReadyRef.current = false;
-        expectedSeqRef.current = null;
-      } else {
-        chatReadyRef.current = true;
-        expectedSeqRef.current = initialMessageSeq + 1;
-      }
-      publishMessages();
-      updateChatGap();
-    },
-    [publishMessages, updateChatGap]
-  );
-
-  const requestChatGapFill = useCallback((force = false) => {
-    if (demo) return;
+  const requestChat = useCallback(() => {
     const socket = socketRef.current;
-    const expected = expectedSeqRef.current;
-    if (!socket || expected === null || !chatReadyRef.current) return;
-    if (chatRequestInFlightRef.current) return;
-
-    // afterSeq = последний непрерывно показанный номер.
-    const afterSeq = Math.max(0, expected - 1);
-    const now = Date.now();
-    if (!force && now - lastChatRecoveryAtRef.current < 1500) return;
-
-    // Запрашиваем либо когда есть реальный разрыв (буфер впереди),
-    // либо по периодической проверке хвоста.
-    const hasGap = bufferRef.current.size > 0;
-    const shouldCheckTail = force || hasGap;
-    if (!shouldCheckTail) return;
-
+    if (!socket || demo) return;
     try {
-      chatRequestInFlightRef.current = true;
-      lastChatRecoveryAtRef.current = now;
-      socket.getChatMessages(afterSeq);
+      chat.request((afterSeq) => socket.getChatMessages(afterSeq));
     } catch {
-      chatRequestInFlightRef.current = false;
+      // The next tail check or connection can retry.
     }
-  }, [demo]);
+  }, [chat, demo]);
 
-  const handleChatMessages = useCallback(
-    (page: ChatMessagesEvent) => {
-      chatRequestInFlightRef.current = false;
-      // Ответ устаревшего/чужого диапазона игнорируем по afterSeq.
-      const expected = expectedSeqRef.current;
-      if (expected === null) return;
-      const lastContiguous = expected - 1;
-      if (page.afterSeq !== lastContiguous) {
-        // Если сервер вернул страницу для другого afterSeq, попробуем ещё раз
-        // при следующем цикле.
-        return;
-      }
+  const acceptMessage = useCallback((message: ChatMessage) => {
+    chat.receive(message);
+    publishChat();
+    if (chat.gap !== null) requestChat();
+  }, [chat, publishChat, requestChat]);
 
-      for (const message of page.messages) {
-        acceptMessage(message);
-      }
+  const handleChatMessages = useCallback((page: ChatMessagesEvent) => {
+    const more = chat.receivePage(page);
+    publishChat();
+    if (more) requestChat();
+  }, [chat, publishChat, requestChat]);
 
-      // Если есть ещё страницы — дотягиваем.
-      if (page.hasMore && bufferRef.current.size > 0) {
-        window.setTimeout(() => requestChatGapFill(true), 0);
-      } else if (page.hasMore) {
-        // hasMore даже без буфера впереди: возможно потеря хвоста.
-        window.setTimeout(() => requestChatGapFill(true), 200);
-      }
-    },
-    [acceptMessage, requestChatGapFill]
-  );
-
-  const handleChatSeq = useCallback(
-    (sequence: number) => {
-      if (!Number.isInteger(sequence)) return;
-      const expected = expectedSeqRef.current;
-      if (expected === null) {
-        // getChatSeq без initialMessageSeq от sendState использовать опасно,
-        // но если граница ещё не пришла — можно только как подсказку хвоста.
-        return;
-      }
-      // Если сервер сообщает хвост дальше нашего последнего непрерывного номера,
-      // а буфера нет — значит потеряли хвост (последнее сообщение).
-      if (sequence >= expected && bufferRef.current.size === 0) {
-        requestChatGapFill();
-      } else if (bufferRef.current.size > 0) {
-        requestChatGapFill();
-      }
-    },
-    [requestChatGapFill]
-  );
-
-  const applyState = useCallback((incoming: RoomState) => {
-    const current = stateRef.current;
-    // Одинаковая версия допустима для коррекции позиции (контракт).
-    if (incoming.stateVersion < current.stateVersion) {
-      return;
-    }
-    stateRef.current = incoming;
-    setState(incoming);
+  const applyState = useCallback((incoming: RoomState, sampledAt?: number) => {
+    const next = selectRoomState(stateRef.current, incoming, sampledAt !== undefined);
+    if (!next) return;
+    stateRef.current = next;
+    setState(next);
+    sampledAtRef.current = sampledAt ?? performance.now();
+    setPlaybackSample({ playback: next.playback, sampledAt: sampledAtRef.current });
   }, []);
 
   const reportError = useCallback((error: GatewayError) => {
@@ -312,7 +180,11 @@ export function useRoomController(
         // ignore
       }
       socketRef.current = null;
-      onSessionInvalidRef.current?.(`${error.code}: ${error.message}`);
+      const code = error.code.toLowerCase();
+      const reason = ["room_closed", "room_not_found", "wrong_room", "forbidden"].includes(code)
+        ? code
+        : /room closed|комнат.*закры/i.test(error.message) ? "room_closed" : "session_invalid";
+      onSessionInvalidRef.current?.(userErrorMessage(reason));
     }
   }, []);
 
@@ -344,7 +216,9 @@ export function useRoomController(
 
       if (confirm.message) {
         try {
-          acceptMessage(normalizeChatMessage(confirm.message));
+          const message = normalizeChatMessage(confirm.message);
+          chat.confirm(confirm.commandId, message.messageSeq);
+          acceptMessage(message);
         } catch (error) {
           reportError(
             toGatewayError(
@@ -357,7 +231,9 @@ export function useRoomController(
       }
 
       if (typeof confirm.messageSeq === "number") {
-        handleChatSeq(confirm.messageSeq);
+        chat.confirm(confirm.commandId, confirm.messageSeq);
+        publishChat();
+        if (chat.afterSeq !== null && confirm.messageSeq > chat.afterSeq) requestChat();
       }
 
       if (confirm.left === true) {
@@ -367,13 +243,16 @@ export function useRoomController(
         return;
       }
 
-      if (
-        confirm.commandId &&
-        pendingChatCommandRef.current === confirm.commandId
-      ) {
-        pendingChatCommandRef.current = null;
-        setPendingChat(false);
+      if (confirm.error && chat.pending?.id === confirm.commandId && chat.pending) {
+        if (["service_unavailable", "gateway_timeout"].includes(confirm.error.code)) {
+          // Reconnect before retrying an operation whose outcome is unknown.
+          socketRef.current?.reconnect();
+        } else {
+          chat.pending = null;
+          publishChat();
+        }
       }
+      if (confirm.error && !confirm.commandId) chat.requestAfter = null;
 
       if (
         confirm.commandId &&
@@ -387,7 +266,9 @@ export function useRoomController(
       acceptMessage,
       applyState,
       bootstrap.session.roomId,
-      handleChatSeq,
+      chat,
+      publishChat,
+      requestChat,
       reportError
     ]
   );
@@ -423,28 +304,42 @@ export function useRoomController(
 
     const socket = new RoomSocket({
       session: bootstrap.session,
-      retryPendingCommands: shouldRetryPendingCommands(),
       heartbeatTimeoutMs: parseNumberEnv(
         import.meta.env.VITE_HEARTBEAT_TIMEOUT_MS,
         20_000
       ),
       callbacks: {
-        onStatusChange: setConnectionStatus,
-        onConnected: () => {
-          // После реконнекта нужен новый initialMessageSeq через getState/sendState.
-          // Буфер сбросится, когда придёт sendState с initialMessageSeq.
-          socket.getState();
+        onStatusChange: (status) => {
+          setConnectionStatus(status);
+          if (status !== "connected") {
+            chat.reset(null);
+            publishChat();
+            leavingCommandRef.current = null;
+            setLeaving(false);
+          }
         },
-        onRoomState: (incoming, initialMessageSeq) => {
-          applyState(incoming);
-          if (initialMessageSeq !== undefined) {
-            resetChat(initialMessageSeq);
+        onRoomState: (incoming, initialMessageSeq, sampledAt) => {
+          applyState(incoming, sampledAt);
+          if (incoming.status === "closed" && stateRef.current.status === "closed") {
+            reportError({ code: "room_closed", message: "Комната закрыта" });
+            return;
+          }
+          if (chat.initialSeq === null && initialMessageSeq !== undefined &&
+              Number.isInteger(initialMessageSeq) && initialMessageSeq >= 0) {
+            chat.reset(initialMessageSeq);
+            publishChat();
+            try {
+              chat.retrySend((text, id) => socket.sendMessage(text, id));
+            } catch {
+              socket.reconnect();
+            }
           }
         },
         onChatMessage: acceptMessage,
         onChatMessages: handleChatMessages,
         onCommandConfirm: handleCommandConfirm,
         onError: (error) => {
+          if (error.code === "INVALID_CHAT_PAGE") chat.requestAfter = null;
           reportError(error);
         }
       }
@@ -465,35 +360,15 @@ export function useRoomController(
     handleChatMessages,
     handleCommandConfirm,
     reportError,
-    resetChat
+    chat,
+    publishChat
   ]);
 
   useEffect(() => {
     if (demo) return;
-
-    const intervalMs = parseNumberEnv(
-      import.meta.env.VITE_STATE_SYNC_INTERVAL_MS,
-      10_000
-    );
-
-    const interval = window.setInterval(() => {
-      synchronizeState();
-      // Периодическая проверка хвоста чата даже без последующего сообщения.
-      requestChatGapFill();
-    }, intervalMs);
-
-    return () => {
-      window.clearInterval(interval);
-    };
-  }, [demo, requestChatGapFill, synchronizeState]);
-
-  // Если есть разрыв, пробуем дозапросить.
-  useEffect(() => {
-    if (demo) return;
-    if (chatGap !== null) {
-      requestChatGapFill();
-    }
-  }, [chatGap, demo, requestChatGapFill]);
+    const interval = window.setInterval(requestChat, CHAT_TAIL_INTERVAL_MS);
+    return () => window.clearInterval(interval);
+  }, [demo, requestChat]);
 
   const selfParticipant = useMemo(() => {
     const byId =
@@ -506,16 +381,18 @@ export function useRoomController(
   }, [bootstrap.session.participantId, state.participants]);
 
   // Роль берём из актуального state по participant.id (не из входа).
-  const role = selfParticipant?.role ?? bootstrap.session.role;
+  const role = selfParticipant?.role ?? "member";
 
   const canControl =
     connectionStatus === "connected" &&
     state.status === "active" &&
+    selfParticipant?.connected === true &&
     (role === "host" || state.controlMode === "all");
 
   const canSetSettings =
     connectionStatus === "connected" &&
     state.status === "active" &&
+    selfParticipant?.connected === true &&
     role === "host";
 
   const run = useCallback(
@@ -550,11 +427,13 @@ export function useRoomController(
 
   return {
     state,
+    playbackSample,
     messages,
     chatGap,
     connectionStatus,
     lastError,
     pendingChat,
+    chatReady,
     leaving,
     role,
     canControl,
@@ -565,15 +444,7 @@ export function useRoomController(
 
     playpause: () =>
       run(
-        () => {
-          const current = stateRef.current;
-          bumpState({
-            playback: {
-              ...current.playback,
-              isPlaying: !current.playback.isPlaying
-            }
-          });
-        },
+        () => setDemoPlayback(!stateRef.current.playback.isPlaying),
         (socket) => {
           // Контракт: playpause атомарно переключает.
           socket.playpause();
@@ -582,12 +453,7 @@ export function useRoomController(
 
     setPlayback: (isPlaying: boolean) =>
       run(
-        () => {
-          const current = stateRef.current;
-          bumpState({
-            playback: { ...current.playback, isPlaying }
-          });
-        },
+        () => setDemoPlayback(isPlaying),
         (socket) => {
           socket.setPlayback(isPlaying);
         }
@@ -663,8 +529,9 @@ export function useRoomController(
             .filter((item) => item.id !== videoId)
             .map((item, index) => ({ ...item, position: index }));
           const currentRemoved = current.currentVideoId === videoId;
+          const oldIndex = current.queue.findIndex((item) => item.id === videoId);
           const nextCurrent = currentRemoved
-            ? queue[0]?.id ?? null
+            ? current.queue[oldIndex + 1]?.id ?? null
             : current.currentVideoId;
           bumpState({
             queue,
@@ -718,7 +585,7 @@ export function useRoomController(
     sendChatMessage: (text: string) =>
       run(
         () => {
-          const nextSeq = expectedSeqRef.current ?? 1;
+          const nextSeq = (chat.afterSeq ?? 0) + 1;
           acceptMessage({
             messageId: `demo-message-${nextSeq}-${Date.now()}`,
             messageSeq: nextSeq,
@@ -730,12 +597,8 @@ export function useRoomController(
           });
         },
         (socket) => {
-          if (pendingChatCommandRef.current) {
-            throw new Error("Предыдущее сообщение ещё не подтверждено");
-          }
-          const commandId = socket.sendMessage(text);
-          pendingChatCommandRef.current = commandId;
-          setPendingChat(true);
+          chat.startSend(text, (value) => socket.sendMessage(value));
+          publishChat();
         }
       ),
 

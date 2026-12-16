@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import type { ControlMode, RoomBootstrap } from "./api/protocol";
 import { ApiError, createRoom, joinRoom } from "./api/restClient";
+import { userErrorMessage } from "./api/userError";
 import { RoomPage } from "./room/RoomPage";
 import { createDemoBootstrap } from "./room/demoBootstrap";
 import { clearSession, loadSession, saveSession } from "./room/sessionStorage";
@@ -59,7 +60,7 @@ function makeResumeBootstrap(
       status: "active",
       controlMode: "host_only",
       censorshipEnabled: false,
-      stateVersion: 0,
+      stateVersion: -1,
       currentVideoId: null,
       playback: {
         videoId: null,
@@ -85,38 +86,40 @@ export default function App() {
 
       // При переходе по приглашению в другую комнату не восстанавливаем
       // старую сессию — пользователь явно хочет войти по коду.
-      if (getInviteCodeFromUrl()) {
+      const session = loadSession();
+      const invite = getInviteCodeFromUrl();
+      if (invite && invite !== session?.inviteCode) {
         return null;
       }
 
-      return makeResumeBootstrap(loadSession());
+      return makeResumeBootstrap(session);
     }
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   async function run(
-    operation: () => Promise<RoomBootstrap>
+    operation: () => Promise<RoomBootstrap>,
+    creating = false
   ): Promise<void> {
     setLoading(true);
     setError("");
 
     try {
       const result = await operation();
+      // Room Service lists active participants in join order. Capture the
+      // first name once, rather than renaming the room on host handover.
+      result.session.roomNameOwner = creating
+        ? result.session.displayName
+        : result.state.participants[0]?.displayName;
 
       saveSession(result.session);
       rememberInvite(result);
       setBootstrap(result);
     } catch (caughtError) {
-      if (caughtError instanceof ApiError) {
-        setError(`${caughtError.code}: ${caughtError.message}`);
-      } else {
-        setError(
-          caughtError instanceof Error
-            ? caughtError.message
-            : "Произошла неизвестная ошибка"
-        );
-      }
+      setError(caughtError instanceof ApiError
+        ? userErrorMessage(caughtError.code, caughtError.status)
+        : userErrorMessage(""));
     } finally {
       setLoading(false);
     }
@@ -129,7 +132,7 @@ export default function App() {
       return;
     }
 
-    await run(() => createRoom(name, controlMode));
+    await run(() => createRoom(name, controlMode), true);
   }
 
   async function handleJoin(event: FormEvent): Promise<void> {

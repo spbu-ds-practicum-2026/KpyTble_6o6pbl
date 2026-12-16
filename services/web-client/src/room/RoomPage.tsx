@@ -6,8 +6,10 @@ import {
   type KeyboardEvent as ReactKeyboardEvent
 } from "react";
 import type { ChatMessage, RoomBootstrap } from "../api/protocol";
+import { userErrorMessage } from "../api/userError";
 import { RutubePlayer } from "../player/RutubePlayer";
 import { useRutubeTitles } from "../player/useRutubeTitles";
+import { saveSession } from "./sessionStorage";
 import { useRoomController } from "./useRoomController";
 
 interface RoomPageProps {
@@ -53,6 +55,16 @@ export function RoomPage({
   const onlineParticipants = controller.state.participants.filter(
     (p) => p.connected
   );
+  const [roomNameOwner, setRoomNameOwner] = useState(() => bootstrap.session.roomNameOwner?.trim());
+  const firstParticipantName = controller.state.participants[0]?.displayName.trim();
+
+  useEffect(() => {
+    if (roomNameOwner || !firstParticipantName) return;
+    setRoomNameOwner(firstParticipantName);
+    if (!bootstrap.demo) {
+      saveSession({ ...bootstrap.session, roomNameOwner: firstParticipantName });
+    }
+  }, [bootstrap.demo, bootstrap.session, firstParticipantName, roomNameOwner]);
 
   function authorOf(message: ChatMessage): {
     name: string;
@@ -90,6 +102,7 @@ export function RoomPage({
   const seekBaseRef = useRef(
     bootstrap.state.playback.positionSeconds
   );
+  const seekInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     return () => {
@@ -101,9 +114,9 @@ export function RoomPage({
 
   useEffect(() => {
     seekBaseRef.current = controller.state.playback.positionSeconds;
-    setSeekPosition(
-      controller.state.playback.positionSeconds.toFixed(1)
-    );
+    if (document.activeElement !== seekInputRef.current) {
+      setSeekPosition(controller.state.playback.positionSeconds.toFixed(1));
+    }
   }, [controller.state.playback.positionSeconds]);
 
   async function copyValue(value: string, label: string): Promise<void> {
@@ -217,13 +230,12 @@ export function RoomPage({
           <span className="eyebrow">СЕАНС // plotina.live</span>
 
           <h1>
-            <span>Комната</span> {bootstrap.state.roomId}
+            {!roomNameOwner ? <span>Комната просмотра</span> : /\p{Script=Cyrillic}/u.test(roomNameOwner)
+              ? <><span>Комната</span> «{roomNameOwner}»</>
+              : <>{roomNameOwner}’s <span>Room</span></>}
           </h1>
 
           <div className="room-meta">
-            <span className="meta-chip">
-              v{controller.state.stateVersion}
-            </span>
             <span className="meta-chip">
               {controller.state.controlMode}
             </span>
@@ -303,8 +315,7 @@ export function RoomPage({
             !
           </span>
           <div>
-            <strong>{controller.lastError.code}</strong>
-            <p>{controller.lastError.message}</p>
+            <p>{userErrorMessage(controller.lastError.code)}</p>
           </div>
           <button
             type="button"
@@ -319,7 +330,10 @@ export function RoomPage({
       <div className="room-grid">
         <section className="main-column">
           <RutubePlayer
+            key={currentVideo?.id ?? "empty"}
             video={currentVideo}
+            sampledAt={controller.playbackSample.sampledAt}
+            stateVersion={controller.state.stateVersion}
             videoTitle={
               currentVideo ? videoTitles[currentVideo.id] : undefined
             }
@@ -403,6 +417,7 @@ export function RoomPage({
               <div className="seek-console__row">
                 <input
                   id="seek-position"
+                  ref={seekInputRef}
                   min="0"
                   step="0.1"
                   type="number"
@@ -498,13 +513,10 @@ export function RoomPage({
                 </span>
                 <span className="censor-toggle__text">
                   <strong>Цензура чата</strong>
-                  <small>{controller.state.censorshipEnabled ? "включена, мат ловится плотиной" : "выключена, эфир свободный"}</small>
+                  <small>{controller.state.censorshipEnabled ? "негодники ловятся плотиной" : "выключена, эфир свободный"}</small>
                 </span>
               </label>
 
-              <p className="hint">
-                Настройки применяются через setSettings и берутся из актуального state.
-              </p>
             </section>
           )}
 
@@ -726,7 +738,9 @@ export function RoomPage({
             )}
 
             <div className="messages">
-              {controller.messages.length === 0 ? (
+              {!controller.chatReady ? (
+                <div className="empty-state">Подключаем чат…</div>
+              ) : controller.messages.length === 0 ? (
                 <div className="empty-state">
                   Эфир тихий. Напишите первое сообщение.
                 </div>
@@ -762,6 +776,7 @@ export function RoomPage({
 
             <form className="chat-form" onSubmit={sendMessage}>
               <textarea
+                disabled={!controller.chatReady}
                 value={chatText}
                 placeholder="Сообщение в эфир..."
                 onChange={(event) =>
@@ -777,6 +792,7 @@ export function RoomPage({
                 aria-label="Отправить сообщение"
                 disabled={
                   controller.connectionStatus !== "connected" ||
+                  !controller.chatReady ||
                   controller.pendingChat
                 }
               >

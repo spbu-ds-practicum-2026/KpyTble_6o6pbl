@@ -30,6 +30,7 @@ export function loadSession(): Session | null {
       token: value.token,
       roomId: value.roomId,
       displayName: value.displayName,
+      roomNameOwner: typeof value.roomNameOwner === "string" ? value.roomNameOwner : undefined,
       participantId:
         typeof value.participantId === "string" && value.participantId
           ? value.participantId
