@@ -29,7 +29,7 @@ func TestHTTPClientMembership(t *testing.T) {
 					t.Error("missing JSON Accept header")
 				}
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"room_id":"room-1","participant_id":"participant-1","display_name":"Alice","role":"host","connected":%t}`, connected)
+				fmt.Fprintf(w, `{"room_id":"room-1","participant_id":"participant-1","display_name":"Alice","role":"host","connected":%t,"censorship_enabled":true}`, connected)
 			}))
 			defer server.Close()
 			client, err := rooms.NewHTTPClient(server.URL+"/api/", time.Second)
@@ -40,7 +40,7 @@ func TestHTTPClientMembership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := chat.Membership{RoomID: "room-1", ParticipantID: "participant-1", DisplayName: "Alice", Role: chat.RoleHost, Connected: connected}
+			want := chat.Membership{RoomID: "room-1", ParticipantID: "participant-1", DisplayName: "Alice", Role: chat.RoleHost, Connected: connected, CensorshipEnabled: true}
 			if got != want {
 				t.Fatalf("got %+v, want %+v", got, want)
 			}
@@ -59,10 +59,11 @@ func TestHTTPClientErrorResponses(t *testing.T) {
 		{"wrong room", 403, `{"error":{"code":"wrong_room","message":"secret-token"}}`, chat.ErrForbidden},
 		{"closed room", 409, `{"error":{"code":"room_closed","message":"secret-token"}}`, chat.ErrRoomClosed},
 		{"server failure", 500, "secret-token", chat.ErrRoomServiceUnavailable},
-		{"unrecognized status", 404, `{"error":{"code":"room_not_found"}}`, chat.ErrRoomServiceUnavailable},
-		{"unrecognized error", 403, `{"error":{"code":"unknown","message":"secret-token"}}`, chat.ErrRoomServiceUnavailable},
-		{"wrong status for code", 409, `{"error":{"code":"unauthorized"}}`, chat.ErrRoomServiceUnavailable},
-		{"malformed error", 401, "secret-token", chat.ErrRoomServiceUnavailable},
+		{"room not found", 404, `{"error":{"code":"room_not_found"}}`, chat.ErrRoomNotFound},
+		{"disconnected", 403, `{"error":{"code":"participant_disconnected"}}`, chat.ErrParticipantDisconnected},
+		{"unrecognized error", 403, `{"error":{"code":"unknown","message":"secret-token"}}`, chat.ErrBadGateway},
+		{"wrong status for code", 409, `{"error":{"code":"unauthorized"}}`, chat.ErrBadGateway},
+		{"malformed error", 401, "secret-token", chat.ErrBadGateway},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -91,6 +92,9 @@ func TestHTTPClientRejectsInvalidMembership(t *testing.T) {
 		`not JSON`,
 		`null`,
 		`{}`,
+		`{"room_id":"room-1","participant_id":"p1","display_name":"Alice","role":"member","connected":true}`,
+		`{"room_id":"room-1","participant_id":"p1","display_name":"Alice","role":"member","connected":true,"censorship_enabled":null}`,
+		`{"room_id":"room-1","participant_id":"p1","role":"member","connected":true,"censorship_enabled":false}`,
 		`{"room_id":"another-room","participant_id":"p1","role":"host","connected":true}`,
 		`{"room_id":"room-1","participant_id":" ","role":"host","connected":true}`,
 		`{"room_id":"room-1","participant_id":"p1","role":"admin","connected":true}`,
@@ -107,7 +111,7 @@ func TestHTTPClientRejectsInvalidMembership(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := client.CheckMembership(context.Background(), "room-1", "token"); !errors.Is(err, chat.ErrRoomServiceUnavailable) {
+			if _, err := client.CheckMembership(context.Background(), "room-1", "token"); !errors.Is(err, chat.ErrBadGateway) {
 				t.Fatalf("got %v, want invalid upstream response", err)
 			}
 		})
@@ -145,7 +149,7 @@ func TestHTTPClientDoesNotFollowRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.CheckMembership(context.Background(), "room-1", "token"); !errors.Is(err, chat.ErrRoomServiceUnavailable) {
+	if _, err := client.CheckMembership(context.Background(), "room-1", "token"); !errors.Is(err, chat.ErrBadGateway) {
 		t.Fatalf("got %v, want rejected redirect", err)
 	}
 }
@@ -210,7 +214,7 @@ func TestChatServiceUsesHTTPMembership(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"Invalid session"}}`)
 			return
 		}
-		_, _ = fmt.Fprint(w, `{"room_id":"room-1","participant_id":"real-participant","display_name":"Bob","role":"member","connected":true}`)
+		_, _ = fmt.Fprint(w, `{"room_id":"room-1","participant_id":"real-participant","display_name":"Bob","role":"member","connected":true,"censorship_enabled":false}`)
 	}))
 	defer server.Close()
 	client, err := rooms.NewHTTPClient(server.URL, time.Second)

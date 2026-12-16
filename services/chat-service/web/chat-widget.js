@@ -196,7 +196,7 @@ export class PlotinaChat extends HTMLElement {
   }
 
   styleAuthor(row, id) {
-    const name = this.authorName(id);
+    const name = row.dataset.displayName ?? this.authorName(id);
     const label = row.querySelector(".author");
     label.textContent = name;
     label.title = id;
@@ -214,6 +214,7 @@ export class PlotinaChat extends HTMLElement {
     const row = document.createElement("article");
     row.className = "message";
     row.dataset.author = message.participant_id;
+    if (typeof message.display_name === "string") row.dataset.displayName = message.display_name;
     row.dataset.seq = String(message.messageSeq);
     // All untrusted content is assigned through textContent, never HTML.
     row.innerHTML = '<span class="avatar" aria-hidden="true"></span><div class="message-content"><div class="message-meta"><span class="author"></span><span class="you" hidden>вы</span><time></time></div><p></p></div>';

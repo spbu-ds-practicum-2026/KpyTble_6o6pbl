@@ -77,7 +77,8 @@ class API:
             # Never print arbitrary upstream strings, which might contain secrets.
             known = {"unauthorized", "wrong_room", "room_closed", "command_id_conflict",
                      "invalid_payload", "room_service_unavailable", "room_service_timeout",
-                     "storage_unavailable", "request_timeout", "not_found"}
+                     "storage_unavailable", "request_timeout", "not_found", "service_unavailable",
+                     "gateway_timeout", "bad_gateway", "censorship_unavailable", "participant_disconnected"}
             code = code if code in known else "unknown"
             raise CheckFailed(f"{method} {path}: ожидался HTTP {expected}, получен {status}, code={code}")
         return result, raw
@@ -95,10 +96,11 @@ def check_message(result, command_id, text, participant_id):
             "Некорректные command_id или duplicate")
     message = result["message"]
     require(isinstance(message, dict) and set(message) == {
-        "message_id", "messageSeq", "participant_id", "text", "created_at"},
+        "message_id", "messageSeq", "participant_id", "display_name", "text", "created_at"},
         "Неверные поля message (в частности, token и room_id не должны рассылаться)")
     require(message["participant_id"] == participant_id and message["text"] == text,
             "Автор или текст сообщения не совпали")
+    require(isinstance(message["display_name"], str), "Нет сохранённого имени автора")
     require(isinstance(message["message_id"], str) and message["message_id"] and
             type(message["messageSeq"]) is int and message["messageSeq"] > 0,
             "Некорректные ID или messageSeq")
@@ -162,6 +164,11 @@ def main():
         if args.create_room:
             require(current["messageSeq"] == message["messageSeq"], "Повтор или конфликт увеличил счётчик")
         print("PASS: повтор возвращает прежнее сообщение, конфликт параметров отклоняется")
+        page, _ = chat.request("GET", path + "?afterSeq=" + str(message["messageSeq"] - 1), token)
+        require(isinstance(page, dict) and isinstance(page.get("messages"), list) and
+                page["messages"] and page["messages"][0] == message,
+                "Догрузка не вернула сохранённое сообщение с именем")
+        print("PASS: догрузка возвращает сохранённый текст и имя автора")
 
         for method, endpoint, payload in [("GET", path + "/seq", None), ("POST", path, body)]:
             for bad_token in (None, "invalid-" + uuid.uuid4().hex):

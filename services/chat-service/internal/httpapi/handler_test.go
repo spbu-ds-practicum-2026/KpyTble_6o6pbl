@@ -27,7 +27,7 @@ func TestHTTPMessageFlow(t *testing.T) {
 				_, _ = fmt.Fprint(w, `{"error":{"code":"wrong_room","message":"Wrong room"}}`)
 				return
 			}
-			_, _ = fmt.Fprint(w, `{"room_id":"room-1","participant_id":"participant-1","display_name":"Alice","role":"host","connected":true}`)
+			_, _ = fmt.Fprint(w, `{"room_id":"room-1","participant_id":"participant-1","display_name":"Alice","role":"host","connected":true,"censorship_enabled":false}`)
 		default:
 			w.WriteHeader(401)
 			_, _ = fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"Bad token"}}`)
@@ -115,6 +115,11 @@ func (s *stubService) GetChatSeq(context.Context, string, string) (chat.Sequence
 	return chat.Sequence{}, s.err
 }
 
+func (s *stubService) GetChatMessages(context.Context, string, string, int64) (chat.Messages, error) {
+	s.calls++
+	return chat.Messages{}, s.err
+}
+
 func TestHTTPRejectsInvalidRequestsBeforeServiceCall(t *testing.T) {
 	tests := []struct {
 		name, method, path, auth, contentType, body string
@@ -173,11 +178,15 @@ func TestHTTPServiceErrors(t *testing.T) {
 		{chat.ErrRoomClosed, 409, "room_closed"},
 		{chat.ErrCommandIDConflict, 409, "command_id_conflict"},
 		{chat.ErrInvalidCommand, 422, "invalid_payload"},
-		{chat.ErrRoomServiceUnavailable, 503, "room_service_unavailable"},
-		{chat.ErrRoomServiceTimeout, 504, "room_service_timeout"},
-		{chat.ErrStorageUnavailable, 503, "storage_unavailable"},
-		{context.DeadlineExceeded, 504, "request_timeout"},
-		{context.Canceled, 408, "request_cancelled"},
+		{chat.ErrRoomServiceUnavailable, 503, "service_unavailable"},
+		{chat.ErrRoomServiceTimeout, 504, "gateway_timeout"},
+		{chat.ErrStorageUnavailable, 503, "service_unavailable"},
+		{context.DeadlineExceeded, 504, "gateway_timeout"},
+		{context.Canceled, 504, "gateway_timeout"},
+		{chat.ErrParticipantDisconnected, 403, "participant_disconnected"},
+		{chat.ErrCensorshipUnavailable, 503, "censorship_unavailable"},
+		{chat.ErrBadGateway, 502, "bad_gateway"},
+		{chat.ErrRoomNotFound, 404, "room_not_found"},
 		{errors.New("internal secret"), 500, "internal_error"},
 	}
 	for _, tt := range tests {

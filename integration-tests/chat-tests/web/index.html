@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plotina · Integration tests</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <header><span class="badge">PLOTINA / TEST LAB</span><h1>Чат под нагрузкой сбоев</h1>
+      <p>Сценарии 2.3, 2.5.1 и 2.14 из docs/testplan.md. Потери моделируются на уровне доставки событий, heartbeat не блокируется.</p></header>
+    <section class="settings">
+      <label>Режим<select id="mode"><option value="real">Реальный Gateway</option><option value="demo">Демо — без сервисов</option></select></label>
+      <label>WebSocket Gateway<input id="ws" value="ws://127.0.0.1:8080/ws" spellcheck="false"></label>
+      <label>Код существующей комнаты<input id="invite" placeholder="AbCdEf_12345" maxlength="32" spellcheck="false"></label>
+      <label>Имя тестового участника<input id="name" placeholder="Разрушитель чата" maxlength="100" value="Тестовый участник"></label>
+      <button id="all">Запустить все</button>
+      <button id="leave" disabled>Выйти из комнаты</button>
+    </section>
+    <aside id="notice">Введите имя и код комнаты: войдёт один тестовый участник. Остальные наблюдают в своих вкладках. Сбои моделируются только у тестового участника, не у остальных. Во время прогона не пишите в чат. Сообщения останутся в комнате; проверяется тестовый клиент, не frontend приложения.</aside>
+    <section class="cards">
+      <article><span class="number">2.3</span><h2>Пропуск в последовательности</h2><p>№12 приходит раньше №11. Буфер → afterSeq=10 → отображение 11, 12.</p><button data-run="2.3">Запустить</button><output id="result-2.3">Не запускался</output></article>
+      <article><span class="number">2.5.1</span><h2>Потеря подтверждения</h2><p>Обрыв после сохранения №11. Новая граница 11, повтор команды, следующее сообщение №12.</p><button data-run="2.5.1">Запустить</button><output id="result-2.5.1">Не запускался</output></article>
+      <article><span class="number">2.14</span><h2>Потеря последнего сообщения</h2><p>Рассылка №11 потеряна. Проверка каждые 2 секунды восстанавливает хвост без №12.</p><button data-run="2.14">Запустить</button><output id="result-2.14">Не запускался</output></article>
+    </section>
+    <section class="clients" id="clients"></section>
+    <section><h2>Проверки</h2><ol id="checks"></ol></section>
+    <section><h2>Журнал протокола <small>токены не выводятся</small></h2><pre id="log" aria-live="polite"></pre></section>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

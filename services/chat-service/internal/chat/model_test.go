@@ -41,7 +41,7 @@ func TestSendResultJSONMatchesContract(t *testing.T) {
 		CommandID: "cmd-7",
 		Message: chat.Message{
 			MessageID: "message-1", RoomID: "room-1", ParticipantID: "participant-1",
-			Text: "Привет!", MessageSeq: 43,
+			Text: "Привет!", MessageSeq: 43, DisplayName: "Alice",
 			CreatedAt: time.Date(2026, time.November, 19, 12, 0, 0, 0, time.UTC),
 		},
 	}
@@ -57,7 +57,7 @@ func TestSendResultJSONMatchesContract(t *testing.T) {
 		"command_id": "cmd-7", "duplicate": false,
 		"message": map[string]any{
 			"message_id": "message-1", "messageSeq": float64(43),
-			"participant_id": "participant-1", "text": "Привет!",
+			"participant_id": "participant-1", "text": "Привет!", "display_name": "Alice",
 			"created_at": "2026-11-19T12:00:00Z",
 		},
 	}

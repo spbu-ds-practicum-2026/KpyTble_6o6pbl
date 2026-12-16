@@ -25,7 +25,7 @@ func TestPostgresHTTPFlow(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"error":{"code":"unauthorized","message":"Invalid token"}}`)
 			return
 		}
-		_, _ = fmt.Fprint(w, `{"room_id":"room-1","participant_id":"participant-1","display_name":"Alice","role":"host","connected":true}`)
+		_, _ = fmt.Fprint(w, `{"room_id":"room-1","participant_id":"participant-1","display_name":"Alice","role":"host","connected":true,"censorship_enabled":false}`)
 	}))
 	defer roomServer.Close()
 	client, err := rooms.NewHTTPClient(roomServer.URL, time.Second)
@@ -85,14 +85,14 @@ func TestPostgresHTTPFlow(t *testing.T) {
 		var body struct {
 			Error struct{ Code string }
 		}
-		if err := json.Unmarshal(data, &body); err != nil || body.Error.Code != "storage_unavailable" {
+		if err := json.Unmarshal(data, &body); err != nil || body.Error.Code != "service_unavailable" {
 			t.Fatalf("unexpected storage error: %s", data)
 		}
 	}
 	roomServer.Close()
 	// The dependency error is mapped without reaching the already closed DB.
 	data := request("GET", seqPath, "valid-token", "", 503)
-	if !strings.Contains(string(data), `"code":"room_service_unavailable"`) {
+	if !strings.Contains(string(data), `"code":"service_unavailable"`) {
 		t.Fatalf("unexpected Room Service error: %s", data)
 	}
 }
