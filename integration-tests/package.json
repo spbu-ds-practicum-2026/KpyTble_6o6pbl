@@ -1,0 +1,15 @@
+{
+  "name": "plotina-integration-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:web-client": "playwright test web-client",
+    "test:live": "node web-client/run-live.mjs",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "ws": "8.23.3"
+  }
+}
