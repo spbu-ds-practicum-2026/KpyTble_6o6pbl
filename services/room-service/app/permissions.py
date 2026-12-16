@@ -5,6 +5,7 @@ from app.models import Participant, Room
 PLAYBACK_AND_QUEUE_COMMANDS = frozenset(
     {
         CommandType.PLAYPAUSE,
+        CommandType.SET_PLAYBACK,
         CommandType.SEEK,
         CommandType.NEXT,
         CommandType.ADD_VIDEO,
@@ -13,7 +14,7 @@ PLAYBACK_AND_QUEUE_COMMANDS = frozenset(
     }
 )
 
-HOST_ONLY_COMMANDS = frozenset({CommandType.SET_CONTROL_MODE})
+HOST_ONLY_COMMANDS = frozenset({CommandType.SET_CONTROL_MODE, CommandType.SET_SETTINGS})
 
 
 def ensure_can_execute(

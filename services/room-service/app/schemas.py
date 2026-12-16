@@ -2,7 +2,7 @@ from math import isfinite
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.enums import CommandType, ControlMode, ParticipantRole, RoomStatus
 
@@ -22,6 +22,7 @@ class NonBlankModel(StrictModel):
 
 
 class ParticipantOut(BaseModel):
+    id: UUID
     display_name: str
     role: ParticipantRole
     connected: bool
@@ -42,6 +43,7 @@ class PlaybackState(BaseModel):
 class RoomState(BaseModel):
     status: RoomStatus
     control_mode: ControlMode
+    censorship_enabled: bool = False
     state_version: int
     current_video_id: UUID | None
     playback: PlaybackState
@@ -102,12 +104,12 @@ class LeaveResponse(BaseModel):
 
 
 class MembershipResponse(BaseModel):
-    is_member: bool | None = None
     room_id: UUID
-    participant_id: UUID | None = None
-    display_name: str | None = None
-    role: ParticipantRole | None = None
-    connected: bool | None = None
+    participant_id: UUID
+    display_name: str
+    role: ParticipantRole
+    connected: bool
+    censorship_enabled: bool
 
 
 class EmptyPayload(StrictModel):
@@ -123,6 +125,10 @@ class SeekPayload(StrictModel):
         if not isfinite(value):
             raise ValueError("position_seconds должно быть конечным числом")
         return value
+
+
+class PlaybackPayload(StrictModel):
+    is_playing: bool
 
 
 class AddVideoPayload(StrictModel):
@@ -147,3 +153,14 @@ class ChangeQueuePayload(StrictModel):
 
 class SetControlModePayload(StrictModel):
     mode: ControlMode
+
+
+class SettingsPayload(StrictModel):
+    mode: ControlMode | None = None
+    censorship_enabled: bool | None = None
+
+    @model_validator(mode="after")
+    def at_least_one(self):
+        if self.mode is None and self.censorship_enabled is None:
+            raise ValueError("Должно быть передано хотя бы одно поле")
+        return self

@@ -120,45 +120,36 @@ GET /health
 
 ---
 
-## 4. Отказ `GET /internal/rooms/{room_id}/membership`
+## 4. `GET /internal/rooms/{room_id}/membership`
 
-**Код:** `app/services/rooms.py:307-321`, `app/api/internal.py:22`.
+**Код:** `app/services/rooms.py`, `app/api/internal.py`.
 
 ### Зачем
 
-Chat Service должен получать простой ответ «можно ли принять сообщение», не разбирая коды авторизации room-service. Endpoint возвращает `200` и явный признак `is_member:false`.
+Chat Service получает проверенные server-side данные отправителя и актуальный
+флаг цензуры из Room DB. Endpoint описан в `openapi.yaml`; больше не возвращает
+успешный ответ с пустыми полями.
 
 ### Успех
-
-Форма из `api-contract.md:102`:
 
 ```json
 {
   "room_id": "637c191e-49bf-453f-a335-5dc47b2ca6f8",
-  "participant_id": "participant-1",
+  "participant_id": "4452c2ec-24aa-48eb-934f-12f3869e53f1",
   "display_name": "Alice",
   "role": "host",
-  "connected": true
+  "connected": true,
+  "censorship_enabled": false
 }
 ```
 
-### Отказ, которого нет в контракте
+`participant_id` — тот же стабильный ID, что `Participant.id` в `state` и в
+результате входа.
 
-```json
-{
-  "is_member": false,
-  "room_id": "637c191e-49bf-453f-a335-5dc47b2ca6f8"
-}
-```
+### Отказ
 
-Возвращается, если:
-
-- токен отсутствует;
-- токен не найден;
-- токен принадлежит другой комнате;
-- участник уже вышел (`is_active=false`).
-
-Это внутренний member-check, а не защищённый публичный REST, поэтому не используются `401/403`. Chat Service сам решает, что отвечать клиенту. Поле `is_member` и denied-форма в `api-contract.md` не описаны.
+- `401 unauthorized` — токен отсутствует, недействителен или сессия завершена;
+- `403 wrong_room` — токен принадлежит другой комнате.
 
 ---
 
@@ -194,7 +185,7 @@ Chat Service должен получать простой ответ «можн�
       {"id": "video-1", "url": "https://rutube.ru/video/abc123/", "position": 0}
     ],
     "participants": [
-      {"display_name": "Alice", "role": "host", "connected": true}
+      {"id": "4452c2ec-24aa-48eb-934f-12f3869e53f1", "display_name": "Alice", "role": "host", "connected": true}
     ]
   }
 }
@@ -211,7 +202,7 @@ Chat Service должен получать простой ответ «можн�
 - `participant_left` — участник вышел;
 - `room_closed` — комната закрылась автоматически;
 - `host_changed` — роль ведущего передана по таймеру;
-- `playpause`, `seek`, `next`, `add_video`, `remove_video`, `change_queue`, `set_control_mode` — тип выполненной команды.
+- `playpause`, `set_playback`, `seek`, `next`, `add_video`, `remove_video`, `change_queue`, `set_settings`, `set_control_mode` — тип выполненной команды.
 
 Повтор команды с `duplicate: true` событие **не** отправляет.
 

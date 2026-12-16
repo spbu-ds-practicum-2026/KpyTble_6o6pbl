@@ -123,7 +123,8 @@ async def test_next_switches_video_and_stops_at_end(client):
     second_video_id = second["state"]["playback"]["video_id"]
     assert second_video_id != first_id
     assert second["state"]["current_video_id"] == second_video_id
-    assert second["state"]["playback"]["is_playing"] is True
+    assert second["state"]["playback"]["is_playing"] is False
+    assert second["state"]["playback"]["position_seconds"] == 0.0
     assert [video["url"] for video in second["state"]["queue"]] == queue_urls
 
     third = await command(client, room_id, token, "next")

@@ -18,6 +18,7 @@ class ControlMode(StrEnum):
 
 class CommandType(StrEnum):
     PLAYPAUSE = "playpause"
+    SET_PLAYBACK = "set_playback"
     SEEK = "seek"
     NEXT = "next"
 
@@ -25,4 +26,5 @@ class CommandType(StrEnum):
     REMOVE_VIDEO = "remove_video"
     CHANGE_QUEUE = "change_queue"
 
+    SET_SETTINGS = "set_settings"
     SET_CONTROL_MODE = "set_control_mode"
