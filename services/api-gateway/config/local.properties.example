@@ -1,5 +1,5 @@
 # Copy to config/local.properties. Run Gateway from services/api-gateway.
-server.port=6767
+server.port=6769
 
 # Replace with IP addresses and ports of the Room and Chat laptops.
 gateway.room-service-url=http://localhost:8000

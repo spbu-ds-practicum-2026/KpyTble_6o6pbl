@@ -1,14 +1,15 @@
 package plotina.gateway.room;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import plotina.gateway.http.ApiResponses.Entry;
 import plotina.gateway.http.ContractValidation;
 import plotina.gateway.http.GatewayException;
 import plotina.gateway.http.ServiceClient;
 import plotina.gateway.session.SessionDirectory;
 import plotina.gateway.websocket.RoomBroadcaster;
+import plotina.gateway.websocket.SocketResponses.State;
 
 @RestController
 @RequestMapping("/rooms")
@@ -24,31 +25,36 @@ public class RoomController {
   }
 
   @PostMapping
-  public ResponseEntity<JsonNode> create(@RequestBody JsonNode request) {
+  public ResponseEntity<Entry> create(@RequestBody JsonNode request) {
     ContractValidation.fields(request, "display_name", "control_mode");
-    ContractValidation.text(request, "display_name");
+    validateName(request);
     ContractValidation.mode(request, "control_mode");
     return enter("/rooms", request);
   }
 
   @PostMapping("/join")
-  public ResponseEntity<JsonNode> join(@RequestBody JsonNode request) {
+  public ResponseEntity<Entry> join(@RequestBody JsonNode request) {
     ContractValidation.fields(request, "invite_code", "display_name");
-    ContractValidation.text(request, "invite_code");
-    ContractValidation.text(request, "display_name");
+    validateName(request);
+    if (!ContractValidation.text(request, "invite_code").matches("[A-Za-z0-9_-]{1,32}")) {
+      ContractValidation.invalid("Invalid invite code");
+    }
     return enter("/rooms/join", request);
   }
 
-  private ResponseEntity<JsonNode> enter(String path, JsonNode request) {
-    JsonNode response = services.room("POST", path, null, request);
-    if (!response.path("token").isTextual() || !response.path("room_id").isTextual()
-        || !response.path("state").isObject()) {
+  private static void validateName(JsonNode request) {
+    String name = ContractValidation.text(request, "display_name");
+    if (name.codePointCount(0, name.length()) > 100) ContractValidation.invalid("display_name is too long");
+  }
+
+  private ResponseEntity<Entry> enter(String path, JsonNode request) {
+    Entry response = services.room("POST", path, null, request, Entry.class);
+    if (response.token() == null || response.roomId() == null || response.participant() == null
+        || response.state() == null) {
       throw new GatewayException(502, "bad_gateway", "Invalid room entry response");
     }
-    String room = response.path("room_id").asText();
-    sessions.remember(response.path("token").asText(), room);
-    broadcaster.broadcast(room, JsonNodeFactory.instance.objectNode()
-        .put("type", "sendState").set("state", response.path("state")));
+    sessions.remember(response.token(), response.roomId());
+    broadcaster.broadcast(response.roomId(), new State(response.state()));
     return ResponseEntity.status(201).body(response);
   }
 }
