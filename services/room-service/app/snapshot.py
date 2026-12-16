@@ -23,7 +23,9 @@ def current_position(room: Room, now: datetime | None = None) -> float:
 def build_room_state(room: Room, now: datetime | None = None) -> RoomState:
     now = ensure_utc(now or utcnow())
 
-    all_videos = sorted(room.videos, key=lambda video: video.order_index)
+    all_videos = sorted(
+        room.videos, key=lambda video: (video.order_index, str(video.id))
+    )
 
     active_participants = sorted(
         (p for p in room.participants if p.is_active),
@@ -33,6 +35,7 @@ def build_room_state(room: Room, now: datetime | None = None) -> RoomState:
     return RoomState(
         status=room.status,
         control_mode=room.control_mode,
+        censorship_enabled=room.censorship_enabled,
         state_version=room.state_version,
         current_video_id=room.current_video_id,
         playback=PlaybackState(
@@ -46,7 +49,10 @@ def build_room_state(room: Room, now: datetime | None = None) -> RoomState:
         ],
         participants=[
             ParticipantOut(
-                display_name=p.display_name, role=p.role, connected=p.connected
+                id=p.id,
+                display_name=p.display_name,
+                role=p.role,
+                connected=p.connected,
             )
             for p in active_participants
         ],

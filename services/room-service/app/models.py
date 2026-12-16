@@ -41,6 +41,9 @@ class Room(Base):
     control_mode: Mapped[ControlMode] = mapped_column(
         enum_column(ControlMode), default=ControlMode.HOST_ONLY
     )
+    censorship_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
 
     state_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 

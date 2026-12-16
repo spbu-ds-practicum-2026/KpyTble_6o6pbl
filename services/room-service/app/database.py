@@ -1,3 +1,4 @@
+from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -38,3 +39,28 @@ def create_engine_and_session_factory(
         expire_on_commit=False,
     )
     return engine, session_factory
+
+
+async def ensure_schema(engine: AsyncEngine) -> None:
+    """Add columns introduced after the first release to an existing database.
+
+    ``Base.metadata.create_all`` only creates missing tables, so an already
+    populated room.db needs an explicit migration for new non-null columns.
+    """
+
+    def existing_columns(sync_connection) -> set[str]:
+        inspector = inspect(sync_connection)
+        if "rooms" not in inspector.get_table_names():
+            return set()
+        return {column["name"] for column in inspector.get_columns("rooms")}
+
+    async with engine.begin() as connection:
+        columns = await connection.run_sync(existing_columns)
+        if not columns or "censorship_enabled" in columns:
+            return
+        await connection.execute(
+            text(
+                "ALTER TABLE rooms "
+                "ADD COLUMN censorship_enabled BOOLEAN NOT NULL DEFAULT FALSE"
+            )
+        )

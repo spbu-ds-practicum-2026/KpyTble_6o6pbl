@@ -129,7 +129,7 @@ $room.token
   "invite_code": "AbCdEf_12345",
   "invite_link": "http://localhost:3000/rooms/AbCdEf_12345",
   "token": "alice-token",
-  "participant": {"display_name": "Alice", "role": "host", "connected": true},
+  "participant": {"id": "4452c2ec-24aa-48eb-934f-12f3869e53f1", "display_name": "Alice", "role": "host", "connected": true},
   "state": { "...": "полный снимок состояния" }
 }
 ```
@@ -184,6 +184,7 @@ $state | ConvertTo-Json -Depth 8
 {
   "status": "active",
   "control_mode": "host_only",
+  "censorship_enabled": false,
   "state_version": 2,
   "current_video_id": null,
   "playback": {
@@ -193,8 +194,8 @@ $state | ConvertTo-Json -Depth 8
   },
   "queue": [],
   "participants": [
-    {"display_name": "Alice", "role": "host", "connected": true},
-    {"display_name": "Bob", "role": "member", "connected": true}
+    {"id": "4452c2ec-24aa-48eb-934f-12f3869e53f1", "display_name": "Alice", "role": "host", "connected": true},
+    {"id": "9de2f6c0-3f8a-4e4a-b1cc-1de93909db6e", "display_name": "Bob", "role": "member", "connected": true}
   ]
 }
 ```
@@ -238,7 +239,7 @@ curl.exe -i "$base/rooms/$($room.room_id)" -H "Authorization: Bearer $($room.tok
 
 - `current_video_id` дублирует `playback.video_id` на верхнем уровне снимка.
 - `queue` содержит все видео комнаты в текущем порядке, включая текущее.
-- У участника есть `display_name`, `role` и `connected`.
+- У участника есть стабильный `id`, `display_name`, `role` и `connected`.
 - `title` у видео не используется.
 
 ---
@@ -261,8 +262,8 @@ curl.exe -i "$base/rooms/$($room.room_id)" -H "Authorization: Bearer $($room.tok
 | `GET` | `/health` | Проверка живости |
 
 `GET /internal/rooms/{room_id}/membership` возвращает при успехе ровно
-`room_id`, `participant_id`, `display_name`, `role`, `connected`; при отказе —
-ровно `is_member: false` и `room_id`.
+`room_id`, `participant_id`, `display_name`, `role`, `connected` и
+`censorship_enabled`; при отказе — `401 unauthorized` или `403 wrong_room`.
 
 ---
 
@@ -299,25 +300,31 @@ $result | ConvertTo-Json -Depth 8
 | `type` | `payload` | Кто может |
 | --- | --- | --- |
 | `playpause` | `{}` | по режиму комнаты |
+| `set_playback` | `{"is_playing": true \| false}` | по режиму комнаты |
 | `seek` | `{"position_seconds": 30}` | по режиму комнаты |
 | `next` | `{}` | по режиму комнаты |
 | `add_video` | `{"url": "https://rutube.ru/video/..."}` | по режиму комнаты |
 | `remove_video` | `{"video_id": "uuid"}` | по режиму комнаты |
 | `change_queue` | `{"video_ids": ["uuid-2", "uuid-1"]}` | по режиму комнаты |
+| `set_settings` | `{"mode": "host_only" \| "all", "censorship_enabled": true}` | только ведущий |
 | `set_control_mode` | `{"mode": "host_only" \| "all"}` | только ведущий |
 
 Правила:
 
-- `playpause` инвертирует `playback.is_playing`. Если текущего видео нет —
-  `409 no_current_video`.
-- `next` делает текущим следующий элемент очереди, не удаляя видео; если
-  следующего нет — воспроизведение останавливается, а очередь сохраняется.
+- `playpause` инвертирует `playback.is_playing`; `set_playback` задаёт его явно.
+  Если текущего видео нет — `409 no_current_video`.
+- `next` делает текущим следующий элемент очереди на паузе с позиции 0, не
+  удаляя видео; если следующего нет — `current_video_id` сбрасывается, а
+  очередь сохраняется.
 - `add_video` первое видео становится текущим и остаётся на паузе; видео
   попадает в `queue` и остаётся там в качестве текущего.
 - `remove_video` удаляет видео из очереди; если удалён текущий, новым текущим
-  становится первый оставшийся элемент на паузе.
+  становится следующий по прежнему порядку элемент на паузе, либо сброс.
 - `change_queue` принимает **все** ID текущей очереди в новом порядке, каждый
   ровно один раз, включая текущее видео.
+- `set_settings` атомарно меняет только переданные `mode` и/или
+  `censorship_enabled`; цензура изначально выключена и хранится в Room DB.
+  `set_control_mode` оставлен для совместимости.
 - Успешный ответ: `{"command_id":"cmd-1","duplicate":false,"state":{...}}`.
   Повтор с тем же `command_id` возвращает сохранённый `state` и
   `duplicate: true`, не применяя действие второй раз.
@@ -353,7 +360,7 @@ $result | ConvertTo-Json -Depth 8
   "room_id": "637c191e-49bf-453f-a335-5dc47b2ca6f8",
   "state_version": 3,
   "reason": "playpause",
-  "state": {"status": "active", "control_mode": "host_only", "state_version": 3, "current_video_id": "video-1", "playback": {"video_id": "video-1", "position_seconds": 0, "is_playing": true}, "queue": [{"id": "video-1", "url": "https://rutube.ru/video/abc123/", "position": 0}], "participants": [{"display_name": "Alice", "role": "host", "connected": true}]}
+  "state": {"status": "active", "control_mode": "host_only", "censorship_enabled": false, "state_version": 3, "current_video_id": "video-1", "playback": {"video_id": "video-1", "position_seconds": 0, "is_playing": true}, "queue": [{"id": "video-1", "url": "https://rutube.ru/video/abc123/", "position": 0}], "participants": [{"id": "4452c2ec-24aa-48eb-934f-12f3869e53f1", "display_name": "Alice", "role": "host", "connected": true}]}
 }
 ```
 

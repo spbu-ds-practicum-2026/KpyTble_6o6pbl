@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import uuid
 from datetime import datetime
 from typing import cast
@@ -27,22 +28,28 @@ from app.schemas import (
     CommandRequest,
     CommandResponse,
     EmptyPayload,
+    PlaybackPayload,
     RemoveVideoPayload,
     RoomState,
     SeekPayload,
     SetControlModePayload,
+    SettingsPayload,
 )
 from app.snapshot import build_room_state, current_position, ensure_room_active
 from app.timeutils import utcnow
 from app.urls import parse_rutube_url
 
+logger = logging.getLogger("room_service.commands")
+
 _PAYLOAD_MODELS: dict[CommandType, type[BaseModel]] = {
     CommandType.PLAYPAUSE: EmptyPayload,
+    CommandType.SET_PLAYBACK: PlaybackPayload,
     CommandType.SEEK: SeekPayload,
     CommandType.NEXT: EmptyPayload,
     CommandType.ADD_VIDEO: AddVideoPayload,
     CommandType.REMOVE_VIDEO: RemoveVideoPayload,
     CommandType.CHANGE_QUEUE: ChangeQueuePayload,
+    CommandType.SET_SETTINGS: SettingsPayload,
     CommandType.SET_CONTROL_MODE: SetControlModePayload,
 }
 
@@ -87,6 +94,32 @@ def _require_current_video(room: Room) -> None:
         raise ConflictError("В комнате нет выбранного видео", code="no_current_video")
 
 
+def _reset_playback(
+    room: Room, now: datetime, *, video_id: uuid.UUID | None = None
+) -> None:
+    room.current_video_id = video_id
+    room.position_seconds = 0.0
+    room.is_playing = False
+    room.position_updated_at = now
+
+
+def _select_next_video(room: Room) -> Video | None:
+    queue = _sorted_videos(room)
+    if not queue:
+        return None
+    current_video = next(
+        (video for video in queue if video.id == room.current_video_id), None
+    )
+    if current_video is None:
+        raise InvalidRequestError(
+            "Текущее видео не найдено в комнате", code="invalid_payload"
+        )
+    current_index = queue.index(current_video)
+    if current_index + 1 < len(queue):
+        return queue[current_index + 1]
+    return None
+
+
 async def _apply_command(
     session: AsyncSession,
     room: Room,
@@ -104,6 +137,19 @@ async def _apply_command(
             room.is_playing = True
         room.position_updated_at = now
 
+    elif command_type == CommandType.SET_PLAYBACK:
+        _require_current_video(room)
+        desired = cast(PlaybackPayload, payload).is_playing
+        if desired and not room.is_playing:
+            room.is_playing = True
+            room.position_updated_at = now
+        elif not desired and room.is_playing:
+            room.position_seconds = current_position(room, now)
+            room.is_playing = False
+            room.position_updated_at = now
+        # The command is still recorded with a new version; only idempotency by
+        # command_id can suppress a repeat.
+
     elif command_type == CommandType.SEEK:
         _require_current_video(room)
         room.position_seconds = cast(SeekPayload, payload).position_seconds
@@ -111,25 +157,8 @@ async def _apply_command(
 
     elif command_type == CommandType.NEXT:
         _require_current_video(room)
-        queue = _sorted_videos(room)
-        current_video = next(
-            (video for video in queue if video.id == room.current_video_id), None
-        )
-        if current_video is None:
-            raise InvalidRequestError(
-                "Текущее видео не найдено в комнате", code="invalid_payload"
-            )
-
-        current_index = queue.index(current_video)
-        next_video = (
-            queue[current_index + 1] if current_index + 1 < len(queue) else None
-        )
-
-        room.current_video_id = next_video.id if next_video is not None else None
-        room.position_seconds = 0.0
-        room.position_updated_at = now
-        if next_video is None:
-            room.is_playing = False
+        next_video = _select_next_video(room)
+        _reset_playback(room, now, video_id=next_video.id if next_video else None)
 
     elif command_type == CommandType.ADD_VIDEO:
         video_info = parse_rutube_url(cast(AddVideoPayload, payload).url)
@@ -146,10 +175,7 @@ async def _apply_command(
         room.videos.append(video)
 
         if room.current_video_id is None:
-            room.current_video_id = video.id
-            room.position_seconds = 0.0
-            room.is_playing = False
-            room.position_updated_at = now
+            _reset_playback(room, now, video_id=video.id)
             _renumber(room, [video])
         else:
             _renumber(room, queue + [video])
@@ -171,12 +197,9 @@ async def _apply_command(
 
         if was_current:
             if remaining:
-                room.current_video_id = remaining[0].id
+                _reset_playback(room, now, video_id=remaining[0].id)
             else:
-                room.current_video_id = None
-            room.position_seconds = 0.0
-            room.position_updated_at = now
-            room.is_playing = False
+                _reset_playback(room, now, video_id=None)
 
     elif command_type == CommandType.CHANGE_QUEUE:
         incoming = cast(ChangeQueuePayload, payload).video_ids
@@ -194,6 +217,13 @@ async def _apply_command(
 
         by_id = {video.id: video for video in queue}
         _renumber(room, [by_id[video_id] for video_id in incoming])
+
+    elif command_type == CommandType.SET_SETTINGS:
+        settings = cast(SettingsPayload, payload)
+        if settings.mode is not None:
+            room.control_mode = settings.mode
+        if settings.censorship_enabled is not None:
+            room.censorship_enabled = settings.censorship_enabled
 
     elif command_type == CommandType.SET_CONTROL_MODE:
         room.control_mode = cast(SetControlModePayload, payload).mode
@@ -249,6 +279,15 @@ async def execute_command(
                     "command_id уже использован с другими параметрами",
                     code="command_id_conflict",
                 )
+            logger.info(
+                "command room_id=%s command_id=%s type=%s participant_id=%s "
+                "duplicate=true state_version=%s",
+                room_id,
+                request.command_id,
+                request.type.value,
+                participant_id,
+                existing.state_version,
+            )
             return CommandResponse(
                 command_id=request.command_id,
                 duplicate=True,
@@ -291,6 +330,15 @@ async def execute_command(
             if existing is not None and _same_command(
                 existing, room_id, participant_id, request.type, digest
             ):
+                logger.info(
+                    "command room_id=%s command_id=%s type=%s participant_id=%s "
+                    "duplicate=true state_version=%s",
+                    room_id,
+                    request.command_id,
+                    request.type.value,
+                    participant_id,
+                    existing.state_version,
+                )
                 return CommandResponse(
                     command_id=request.command_id,
                     duplicate=True,
@@ -301,6 +349,15 @@ async def execute_command(
             ) from exc
 
         await publish_state_change(runtime.events, room.id, state, request.type.value)
+        logger.info(
+            "command room_id=%s command_id=%s type=%s participant_id=%s "
+            "duplicate=false state_version=%s",
+            room_id,
+            request.command_id,
+            request.type.value,
+            participant_id,
+            room.state_version,
+        )
 
         return CommandResponse(
             command_id=request.command_id,

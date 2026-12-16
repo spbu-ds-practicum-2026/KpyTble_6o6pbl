@@ -10,7 +10,11 @@ from app import models  # noqa: F401
 from app.api.internal import router as internal_router
 from app.api.rooms import router as rooms_router
 from app.config import Settings
-from app.database import Base, create_engine_and_session_factory
+from app.database import (
+    Base,
+    create_engine_and_session_factory,
+    ensure_schema,
+)
 from app.errors import DomainError
 from app.integrations.events import EventPublisher, build_event_publisher
 from app.runtime import RoomLockRegistry, Runtime
@@ -31,6 +35,7 @@ def create_app(
         if settings.auto_create_tables:
             async with engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
+        await ensure_schema(engine)
 
         publisher = events or build_event_publisher(settings)
         locks = RoomLockRegistry()

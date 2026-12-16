@@ -7,21 +7,28 @@ async def test_create_room_returns_host_session_and_state(client):
     assert data["token"]
     assert data["invite_code"]
     assert data["invite_link"].endswith(data["invite_code"])
-    assert data["participant"] == {
-        "display_name": "Alice",
-        "role": "host",
-        "connected": True,
-    }
+    assert data["participant"]["display_name"] == "Alice"
+    assert data["participant"]["role"] == "host"
+    assert data["participant"]["connected"] is True
+    assert data["participant"]["id"] in [
+        participant["id"] for participant in data["state"]["participants"]
+    ]
 
     state = data["state"]
     assert state["status"] == "active"
     assert state["control_mode"] == "host_only"
+    assert state["censorship_enabled"] is False
     assert state["state_version"] == 1
     assert state["current_video_id"] is None
     assert state["queue"] == []
-    assert state["participants"] == [
-        {"display_name": "Alice", "role": "host", "connected": True}
-    ]
+    assert [
+        {
+            "display_name": participant["display_name"],
+            "role": participant["role"],
+            "connected": participant["connected"],
+        }
+        for participant in state["participants"]
+    ] == [{"display_name": "Alice", "role": "host", "connected": True}]
     assert state["playback"] == {
         "video_id": None,
         "position_seconds": 0,
@@ -34,11 +41,12 @@ async def test_join_room_by_code(client):
     room_id = host["room_id"]
 
     member = await join_room(client, host["invite_code"], name="Bob")
-    assert member["participant"] == {
-        "display_name": "Bob",
-        "role": "member",
-        "connected": True,
-    }
+    assert member["participant"]["display_name"] == "Bob"
+    assert member["participant"]["role"] == "member"
+    assert member["participant"]["connected"] is True
+    assert member["participant"]["id"] in [
+        participant["id"] for participant in member["state"]["participants"]
+    ]
     state = await get_state(client, room_id, member["token"])
     assert {p["display_name"] for p in state["participants"]} == {"Host", "Bob"}
     assert state["state_version"] == 2
@@ -134,9 +142,9 @@ async def test_internal_membership_endpoint(client):
     member = await join_room(client, host["invite_code"], name="Bob")
     other = await create_room(client, name="Other")
 
-    for token, display_name, role in (
-        (host["token"], "Host", "host"),
-        (member["token"], "Bob", "member"),
+    for token, expected in (
+        (host["token"], host["participant"]),
+        (member["token"], member["participant"]),
     ):
         response = await client.get(
             f"/internal/rooms/{host['room_id']}/membership",
@@ -150,30 +158,40 @@ async def test_internal_membership_endpoint(client):
             "display_name",
             "role",
             "connected",
+            "censorship_enabled",
         }
         assert body["room_id"] == host["room_id"]
-        assert body["display_name"] == display_name
-        assert body["role"] == role
+        assert body["participant_id"] == expected["id"]
+        assert body["display_name"] == expected["display_name"]
+        assert body["role"] == expected["role"]
         assert body["connected"] is True
-        assert "is_member" not in body
-
-    denied_shape = {"is_member": False, "room_id": host["room_id"]}
+        assert body["censorship_enabled"] is False
 
     response = await client.get(f"/internal/rooms/{host['room_id']}/membership")
-    assert response.json() == denied_shape
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+
+    response = await client.get(
+        f"/internal/rooms/{host['room_id']}/membership",
+        headers=auth("not-a-real-token"),
+    )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
 
     response = await client.get(
         f"/internal/rooms/{other['room_id']}/membership",
         headers=auth(member["token"]),
     )
-    assert response.json() == {"is_member": False, "room_id": other["room_id"]}
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "wrong_room"
 
     await client.post(f"/rooms/{host['room_id']}/leave", headers=auth(member["token"]))
     response = await client.get(
         f"/internal/rooms/{host['room_id']}/membership",
         headers=auth(member["token"]),
     )
-    assert response.json() == denied_shape
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
 
 
 async def test_only_contract_authorization_and_bodies(client):

@@ -8,6 +8,7 @@ SAMPLE_VIDEO = "https://rutube.ru/video/abc123def456/"
 STATE_KEYS = {
     "status",
     "control_mode",
+    "censorship_enabled",
     "state_version",
     "current_video_id",
     "playback",
@@ -16,7 +17,15 @@ STATE_KEYS = {
 }
 PLAYBACK_KEYS = {"video_id", "position_seconds", "is_playing"}
 VIDEO_KEYS = {"id", "url", "position"}
-PARTICIPANT_KEYS = {"display_name", "role", "connected"}
+PARTICIPANT_KEYS = {"id", "display_name", "role", "connected"}
+MEMBERSHIP_KEYS = {
+    "room_id",
+    "participant_id",
+    "display_name",
+    "role",
+    "connected",
+    "censorship_enabled",
+}
 
 
 def auth(token: str) -> dict[str, str]:

@@ -49,6 +49,15 @@ def _invite_link(runtime: Runtime, invite_code: str) -> str:
     return f"{runtime.settings.invite_base_url.rstrip('/')}/{invite_code}"
 
 
+def _participant_out(participant: Participant) -> ParticipantOut:
+    return ParticipantOut(
+        id=participant.id,
+        display_name=participant.display_name,
+        role=participant.role,
+        connected=participant.connected,
+    )
+
+
 async def create_room(
     runtime: Runtime, session: AsyncSession, request: CreateRoomRequest
 ) -> CreateRoomResponse:
@@ -59,6 +68,7 @@ async def create_room(
         invite_code=await _unique_invite_code(session),
         status=RoomStatus.ACTIVE,
         control_mode=request.control_mode,
+        censorship_enabled=False,
         state_version=1,
         position_seconds=0.0,
         is_playing=False,
@@ -94,11 +104,7 @@ async def create_room(
         invite_code=room.invite_code,
         invite_link=_invite_link(runtime, room.invite_code),
         token=token,
-        participant=ParticipantOut(
-            display_name=created.display_name,
-            role=created.role,
-            connected=created.connected,
-        ),
+        participant=_participant_out(created),
         state=state,
     )
 
@@ -148,11 +154,7 @@ async def join_room(
         invite_code=invite_code,
         invite_link=_invite_link(runtime, invite_code),
         token=token,
-        participant=ParticipantOut(
-            display_name=joined.display_name,
-            role=joined.role,
-            connected=joined.connected,
-        ),
+        participant=_participant_out(joined),
         state=state,
     )
 
@@ -308,17 +310,19 @@ async def check_membership(
     session: AsyncSession, room_id: uuid.UUID, token: str | None
 ) -> MembershipResponse:
     if not token:
-        return MembershipResponse(is_member=False, room_id=room_id)
+        raise UnauthorizedError("Токен сессии не передан")
 
     participant = await load_participant_by_token_hash(
         session, hash_session_token(token)
     )
-    if (
-        participant is None
-        or participant.room_id != room_id
-        or not participant.is_active
-    ):
-        return MembershipResponse(is_member=False, room_id=room_id)
+    if participant is None or not participant.is_active:
+        raise UnauthorizedError("Токен сессии недействителен")
+    if participant.room_id != room_id:
+        raise ForbiddenError("Токен принадлежит другой комнате", code="wrong_room")
+
+    room = await load_room(session, room_id)
+    if room is None:
+        raise ForbiddenError("Токен принадлежит другой комнате", code="wrong_room")
 
     return MembershipResponse(
         room_id=room_id,
@@ -326,4 +330,5 @@ async def check_membership(
         display_name=participant.display_name,
         role=participant.role,
         connected=participant.connected,
+        censorship_enabled=room.censorship_enabled,
     )
