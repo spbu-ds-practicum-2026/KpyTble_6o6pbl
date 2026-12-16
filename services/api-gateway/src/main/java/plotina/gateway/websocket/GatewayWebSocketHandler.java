@@ -68,6 +68,7 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
     Connection connection = registry.get(socket.getId());
     if (connection == null) return;
     String commandId = null;
+    String commandType = null;
     try {
       JsonNode request;
       try { request = mapper.readTree(message.getPayload()); }
@@ -98,6 +99,7 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
       String requestId = requestId(request);
       JsonNode payload = request.path("payload");
       ContractValidation.payload(type, payload);
+      if (!READS.contains(type)) commandType = type;
       if (connection.token != null && !connection.token.equals(token)) {
         throw new GatewayException(401, "unauthorized", "Cannot change the session of an open connection");
       }
@@ -115,13 +117,25 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
         dispatch(connection, type, commandId, payload);
       }
     } catch (GatewayException exception) {
+      if (commandType != null) {
+        var entry = exception.status() >= 500 ? log.atWarn() : log.atInfo();
+        entry.log("Command not confirmed: type={} commandId={} roomId={} connectionId={} status={} code={}",
+            commandType, logValue(commandId), logValue(connection.roomId), socket.getId(),
+            exception.status(), logValue(exception.error().code()));
+      }
       sendError(connection, commandId, exception.error());
     } catch (IOException exception) {
+      log.warn("WebSocket delivery failed for connection {}", socket.getId());
       terminate(connection, CloseStatus.SERVER_ERROR);
     } catch (RuntimeException exception) {
       log.error("Unexpected WebSocket command failure for connection {}", socket.getId());
       sendError(connection, commandId, new Error("internal_error", "Internal gateway error"));
     }
+  }
+
+  private static String logValue(String value) {
+    // Keep client and upstream identifiers on one log line, even with control characters.
+    return value == null ? "-" : value.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", "_");
   }
 
   private static String roomHint(JsonNode request) {
@@ -173,6 +187,8 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
       }
       case "leaveRoom" -> {
         presence.leave(connection);
+        log.info("Room accepted leave: commandId={} roomId={} connectionId={}",
+            logValue(commandId), logValue(connection.roomId), connection.socket.getId());
         try { sender.send(connection.socket, new LeaveConfirm(commandId)); }
         finally {
           close(connection, CloseStatus.NORMAL);
@@ -184,6 +200,9 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
         var result = services.chat("POST", path + "/messages", connection.token,
             new ChatCommand(commandId, payload.path("text").textValue()), ChatCommandResult.class);
         if (result.message() == null || result.duplicate() == null) throw badGateway("Invalid chat command result");
+        log.info("Chat accepted sendMessage: commandId={} roomId={} connectionId={} messageSeq={} duplicate={}",
+            logValue(commandId), logValue(connection.roomId), connection.socket.getId(),
+            result.message().messageSeq(), result.duplicate());
         // A request already in flight during replacement can still have been committed.
         try { sendCurrent(connection, new ChatConfirm(commandId, result)); }
         finally { broadcaster.broadcast(connection.roomId, new Message(result.message())); }
@@ -192,6 +211,9 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
         var result = presence.onCurrent(connection, () -> services.room("POST", path + "/commands", connection.token,
             new RoomCommand(commandId, ROOM_COMMANDS.get(type), payload), RoomCommandResult.class));
         if (result.state() == null || result.duplicate() == null) throw badGateway("Invalid room command result");
+        log.info("Room accepted command: type={} commandId={} roomId={} connectionId={} stateVersion={} duplicate={}",
+            type, logValue(commandId), logValue(connection.roomId), connection.socket.getId(),
+            result.state().stateVersion(), result.duplicate());
         try { sendCurrent(connection, new RoomConfirm(commandId, result)); }
         finally {
           if (!result.duplicate()) broadcaster.broadcast(connection.roomId, new State(result.state()));
@@ -209,6 +231,9 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
       sender.send(connection.socket, State.reply(state, requestId));
       connection.ready = true;
     }
+    log.info("WebSocket joined room: roomId={} connectionId={} replacedConnectionId={}",
+        logValue(connection.roomId), connection.socket.getId(),
+        activation.previous() == null ? "-" : activation.previous().socket.getId());
     // Reconciliation distributes presence changes without injecting an extra snapshot into other command replies.
     scheduleChat(connection);
   }
