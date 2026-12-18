@@ -21,10 +21,14 @@ public class RoomBroadcaster {
     this.sender = sender;
   }
 
-  public void broadcast(String roomId, State state) { broadcast(roomId, (Event) state); }
-  void broadcast(String roomId, Message message) { broadcast(roomId, (Event) message); }
+  public void broadcast(String roomId, State state) { broadcast(roomId, state, null); }
+  void broadcast(String roomId, Message message) { broadcast(roomId, message, null); }
 
-  private void broadcast(String roomId, Event event) {
+  void broadcastChatRetry(String roomId, Message message, ConnectionRegistry.Connection requester) {
+    broadcast(roomId, message, requester);
+  }
+
+  private void broadcast(String roomId, Event event, ConnectionRegistry.Connection retryRequester) {
     for (var connection : registry.findByRoom(roomId)) {
       synchronized (connection) {
         if (!registry.contains(connection) || !connection.socket.isOpen() || connection.deliveryFailed) continue;
@@ -35,7 +39,9 @@ public class RoomBroadcaster {
           }
           continue;
         }
-        if (!connection.ready || (event instanceof Message message
+        // A retried command must be rebroadcast to its requester even at or below its new baseline.
+        // Other sockets still must not receive chat from before their own baseline.
+        if (!connection.ready || (event instanceof Message message && connection != retryRequester
             && message.message().messageSeq() <= connection.initialSeq)) continue;
         try {
           sender.send(connection.socket, event);

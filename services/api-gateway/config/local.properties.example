@@ -7,4 +7,5 @@ gateway.chat-service-url=http://localhost:8001
 
 # Origin of the page opened in the browser: scheme + hostname/IP + port, no trailing slash.
 # Multiple origins can be separated by commas. Same-origin requests need no entry.
-gateway.allowed-origins=http://localhost:3000
+# The chat test stand is opened at http://127.0.0.1:8098.
+gateway.allowed-origins=http://localhost:3000,http://127.0.0.1:8098
