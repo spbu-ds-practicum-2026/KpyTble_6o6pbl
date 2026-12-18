@@ -3,6 +3,28 @@ import assert from "node:assert/strict";
 import { DemoGateway } from "../web/demo.js";
 import { runScenario } from "../web/scenarios.js";
 
+test("2.5.1 diagnoses missing repeat broadcast separately from successful retry", async () => {
+  const gateway = new DemoGateway();
+  const checks = [];
+  await assert.rejects(runScenario("2.5.1", {
+    entry: (path, body) => gateway.entry(path, body),
+    socket: session => {
+      const socket = gateway.socket(session);
+      const emit = socket.emit;
+      let repeatedSeq;
+      socket.emit = frame => {
+        if (frame.type === "commandConfirm" && frame.duplicate) repeatedSeq = frame.message.messageSeq;
+        if (frame.type === "sendMessage" && frame.message.messageSeq === repeatedSeq) return;
+        emit(frame);
+      };
+      return socket;
+    }
+  }, { log() {}, render() {}, check(ok, description) { checks.push({ ok, description }); } }), /Gateway не доставил повторный sendMessage/);
+  assert.ok(checks.some(c => c.ok && c.description.includes("duplicate=true")));
+  assert.ok(checks.some(c => c.ok && c.description.includes("Следующая отправка получила")));
+  for (const room of gateway.rooms.values()) assert.equal(room.sockets.size, 0);
+});
+
 test("Manual exit cancels scenario, leaves room and closes socket", async () => {
   const gateway = new DemoGateway();
   const controller = new AbortController();
@@ -41,7 +63,11 @@ for (const number of ["2.3", "2.5.1", "2.14"]) {
     });
     assert.ok(checks.length >= 6);
     assert.ok(!JSON.stringify(records).includes('"token":'));
-    for (const room of gateway.rooms.values()) assert.equal(room.sockets.size, 0, "Sockets cleaned up");
+    for (const room of gateway.rooms.values()) {
+      assert.equal(room.sockets.size, 0, "Sockets cleaned up");
+      assert.equal(room.messages.length, number === "2.14" ? 1 : 2, "Only scenario messages, no preparation spam");
+      assert.ok(room.messages.every(message => !message.text.includes("Подготовка")));
+    }
   });
 }
 
@@ -83,7 +109,7 @@ for (const number of ["2.3", "2.5.1", "2.14"]) {
     }, { inviteCode: host.invite_code, displayName: "Гряземес" });
     assert.deepEqual(calls, ["/rooms/join"]);
     assert.equal(gateway.rooms.size, 1);
-    assert.equal(room.messages.length, number === "2.14" ? 18 : 19);
+    assert.equal(room.messages.length, number === "2.14" ? 8 : 9);
     assert.equal(room.sockets.size, 0);
   });
 }

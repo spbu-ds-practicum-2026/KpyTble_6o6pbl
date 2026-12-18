@@ -25,10 +25,9 @@ export async function runScenario(number, backend, report, options = {}) {
   try {
     await client.connect();
     const base = client.baseline;
-    const cursor = base + 10, first = cursor + 1, second = cursor + 2;
+    const cursor = base, first = cursor + 1, second = cursor + 2;
     check(base >= 0, `Начальная граница = ${base}; история до неё не загружается`);
-    for (let seq = 1; seq <= 10; seq++) await client.sendAndWait(`[test ${number}] Подготовка ${seq}`);
-    check(client.last === cursor && client.visible.length === 10, `Показаны 10 подготовительных сообщений, ожидается №${first}`);
+    check(client.last === cursor && client.visible.length === 0, `Тест начинается с текущего хвоста ${cursor}, без подготовительных сообщений`);
     if (number === "2.3") {
       let held;
       client.fault = frame => {
@@ -49,7 +48,7 @@ export async function runScenario(number, backend, report, options = {}) {
       check(client.visible.slice(-2).map(m => m.messageSeq).join() === `${first},${second}`, `Отображение: ${first}, затем ${second}`);
       client.fault = null;
       client.accept(held);
-      check(client.visible.length === 12, "Поздняя рассылка не создала дубль");
+      check(client.visible.length === 2, "Поздняя рассылка не создала дубль");
     } else if (number === "2.5.1") {
       const commandId = id();
       let lostConfirm = false, cut = false;
@@ -76,13 +75,21 @@ export async function runScenario(number, backend, report, options = {}) {
         return false;
       };
       client.retry();
-      await client.wait(() => client.pending === null && rebroadcast, "подтверждение повтора и повторная рассылка");
+      await client.wait(() => client.confirms.has(commandId), `Gateway не вернул commandConfirm для повторного commandId=${commandId}`);
       const confirm = client.confirms.get(commandId);
       check(confirm?.duplicate === true && confirm.message?.messageSeq === first, `Тот же commandId вернул duplicate=true и прежний №${first}`);
+      check(client.pending === null, `Подтверждение №${first} завершило отправку при initialMessageSeq=${client.baseline}`);
       check(client.visible.length === 0, "Повторная рассылка старого сообщения не показана");
-      client.fault = null;
       const next = await client.sendAndWait(`[test 2.5.1] Следующее сообщение ${second}`);
       check(next.message.messageSeq === second && client.visible.length === 1 && client.visible[0].messageSeq === second, `Следующая отправка получила №${second} и показана один раз`);
+      try {
+        await client.wait(() => rebroadcast, `Повторная рассылка sendMessage №${first} не получена`, 3000);
+      } catch (error) {
+        if (options.signal?.aborted || client.error) throw error;
+        check(false, `Идемпотентность и следующая отправка работают, но Gateway не доставил повторный sendMessage №${first} после initialMessageSeq=${first}. Проверьте, не отсекает ли Gateway старое сообщение на границе сокета. По сценарию 2.5.1 ожидается повторная рассылка; серверную причину нужно проверить по логам Gateway.`);
+      }
+      check(rebroadcast, `Получена повторная рассылка №${first}, дубля в ленте нет`);
+      client.fault = null;
     } else if (number === "2.14") {
       let dropped = false;
       client.fault = frame => {

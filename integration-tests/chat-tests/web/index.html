@@ -20,9 +20,9 @@
     </section>
     <aside id="notice">Введите имя и код комнаты: войдёт один тестовый участник. Остальные наблюдают в своих вкладках. Сбои моделируются только у тестового участника, не у остальных. Во время прогона не пишите в чат. Сообщения останутся в комнате; проверяется тестовый клиент, не frontend приложения.</aside>
     <section class="cards">
-      <article><span class="number">2.3</span><h2>Пропуск в последовательности</h2><p>№12 приходит раньше №11. Буфер → afterSeq=10 → отображение 11, 12.</p><button data-run="2.3">Запустить</button><output id="result-2.3">Не запускался</output></article>
-      <article><span class="number">2.5.1</span><h2>Потеря подтверждения</h2><p>Обрыв после сохранения №11. Новая граница 11, повтор команды, следующее сообщение №12.</p><button data-run="2.5.1">Запустить</button><output id="result-2.5.1">Не запускался</output></article>
-      <article><span class="number">2.14</span><h2>Потеря последнего сообщения</h2><p>Рассылка №11 потеряна. Проверка каждые 2 секунды восстанавливает хвост без №12.</p><button data-run="2.14">Запустить</button><output id="result-2.14">Не запускался</output></article>
+      <article><span class="number">2.3</span><h2>Пропуск в последовательности</h2><p>Текущий хвост N. Задерживаем N+1, получаем N+2 и восстанавливаем порядок через afterSeq=N. Всего 2 сообщения.</p><button data-run="2.3">Запустить</button><output id="result-2.3">Не запускался</output></article>
+      <article><span class="number">2.5.1</span><h2>Потеря подтверждения</h2><p>Обрыв после сохранения N+1. Переподключение и повтор команды, затем новое сообщение N+2. Всего 2 сообщения.</p><button data-run="2.5.1">Запустить</button><output id="result-2.5.1">Не запускался</output></article>
+      <article><span class="number">2.14</span><h2>Потеря последнего сообщения</h2><p>Рассылка N+1 потеряна. Проверка каждые 2 секунды восстанавливает хвост без N+2. Всего 1 сообщение.</p><button data-run="2.14">Запустить</button><output id="result-2.14">Не запускался</output></article>
     </section>
     <section class="clients" id="clients"></section>
     <section><h2>Проверки</h2><ol id="checks"></ol></section>
