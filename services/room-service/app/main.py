@@ -16,16 +16,13 @@ from app.database import (
     ensure_schema,
 )
 from app.errors import DomainError
-from app.integrations.events import EventPublisher, build_event_publisher
 from app.runtime import RoomLockRegistry, Runtime
 from app.services.handover import HandoverManager
 
 logging.basicConfig(level=logging.INFO)
 
 
-def create_app(
-    settings: Settings | None = None, events: EventPublisher | None = None
-) -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
 
     @asynccontextmanager
@@ -37,14 +34,12 @@ def create_app(
                 await connection.run_sync(Base.metadata.create_all)
         await ensure_schema(engine)
 
-        publisher = events or build_event_publisher(settings)
         locks = RoomLockRegistry()
-        handover = HandoverManager(session_factory, locks, publisher, settings)
+        handover = HandoverManager(session_factory, locks, settings)
 
         app.state.runtime = Runtime(
             settings=settings,
             session_factory=session_factory,
-            events=publisher,
             locks=locks,
             handover=handover,
         )
@@ -53,7 +48,6 @@ def create_app(
             yield
         finally:
             await handover.shutdown()
-            await publisher.aclose()
             await engine.dispose()
 
     app = FastAPI(

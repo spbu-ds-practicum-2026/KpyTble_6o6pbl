@@ -6,7 +6,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.enums import ParticipantRole, RoomStatus
 from app.errors import ForbiddenError, InvalidRequestError, UnauthorizedError
-from app.integrations.events import publish_state_change
 from app.models import Participant, Room
 from app.repository import (
     find_participant,
@@ -97,7 +96,6 @@ async def create_room(
     state = _build_state(room)
     created = find_participant(room, participant.id)
     assert created is not None
-    await publish_state_change(runtime.events, room.id, state, "created")
 
     return CreateRoomResponse(
         room_id=room.id,
@@ -147,8 +145,6 @@ async def join_room(
         joined = find_participant(room, participant.id)
         assert joined is not None
 
-    await publish_state_change(runtime.events, room_id, state, "participant_joined")
-
     return JoinRoomResponse(
         room_id=room_id,
         invite_code=invite_code,
@@ -179,8 +175,6 @@ async def connect_participant(
     room_id: uuid.UUID,
     participant_id: uuid.UUID,
 ) -> RoomState:
-    changed = False
-
     async with runtime.locks.for_room(room_id):
         room = await load_room(session, room_id)
         if room is None:
@@ -194,7 +188,6 @@ async def connect_participant(
             participant.connected = True
             participant.disconnected_at = None
             room.state_version += 1
-            changed = True
             await session.commit()
 
         # A reconnect within the grace period cancels the pending handover.
@@ -204,10 +197,6 @@ async def connect_participant(
         assert room is not None
         state = _build_state(room)
 
-    if changed:
-        await publish_state_change(
-            runtime.events, room_id, state, "participant_connected"
-        )
     return state
 
 
@@ -219,7 +208,6 @@ async def disconnect_participant(
 ) -> RoomState:
     generation: int | None = None
     schedule_handover = False
-    changed = False
     state: RoomState
 
     async with runtime.locks.for_room(room_id):
@@ -238,7 +226,6 @@ async def disconnect_participant(
             room.state_version += 1
             generation = participant.connection_generation
             schedule_handover = participant.role == ParticipantRole.HOST
-            changed = True
             await session.commit()
 
         room = await load_room(session, room_id)
@@ -248,10 +235,6 @@ async def disconnect_participant(
     if schedule_handover and generation is not None:
         runtime.handover.schedule(room_id, participant_id, generation)
 
-    if changed:
-        await publish_state_change(
-            runtime.events, room_id, state, "participant_disconnected"
-        )
     return state
 
 
@@ -295,13 +278,6 @@ async def leave_room(
         await session.commit()
 
         runtime.handover.cancel(participant.id)
-
-        room = await load_room(session, room_id)
-        assert room is not None
-        state = _build_state(room)
-
-    reason = "room_closed" if room_closed else "participant_left"
-    await publish_state_change(runtime.events, room_id, state, reason)
 
     return LeaveResponse(left=True)
 

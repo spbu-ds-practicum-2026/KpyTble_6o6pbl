@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.integrations.events import EventPublisher
 from app.services.handover import HandoverManager
 
 
@@ -27,6 +26,5 @@ class RoomLockRegistry:
 class Runtime:
     settings: Settings
     session_factory: async_sessionmaker[AsyncSession]
-    events: EventPublisher
     locks: RoomLockRegistry
     handover: HandoverManager

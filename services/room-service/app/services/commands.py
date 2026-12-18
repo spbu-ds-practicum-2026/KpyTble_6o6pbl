@@ -17,7 +17,6 @@ from app.errors import (
     InvalidRequestError,
     UnauthorizedError,
 )
-from app.integrations.events import publish_state_change
 from app.models import CommandRecord, Participant, Room, Video
 from app.permissions import ensure_can_execute
 from app.repository import find_participant, load_room
@@ -176,9 +175,7 @@ async def _apply_command(
 
         if room.current_video_id is None:
             _reset_playback(room, now, video_id=video.id)
-            _renumber(room, [video])
-        else:
-            _renumber(room, queue + [video])
+        _renumber(room, queue + [video])
 
     elif command_type == CommandType.REMOVE_VIDEO:
         video_id = cast(RemoveVideoPayload, payload).video_id
@@ -189,6 +186,7 @@ async def _apply_command(
             )
 
         was_current = room.current_video_id == video.id
+        next_video = _select_next_video(room) if was_current else None
         room.videos.remove(video)
         await session.delete(video)
 
@@ -196,10 +194,7 @@ async def _apply_command(
         _renumber(room, remaining)
 
         if was_current:
-            if remaining:
-                _reset_playback(room, now, video_id=remaining[0].id)
-            else:
-                _reset_playback(room, now, video_id=None)
+            _reset_playback(room, now, video_id=next_video.id if next_video else None)
 
     elif command_type == CommandType.CHANGE_QUEUE:
         incoming = cast(ChangeQueuePayload, payload).video_ids
@@ -348,7 +343,6 @@ async def execute_command(
                 "command_id уже обработан", code="command_id_conflict"
             ) from exc
 
-        await publish_state_change(runtime.events, room.id, state, request.type.value)
         logger.info(
             "command room_id=%s command_id=%s type=%s participant_id=%s "
             "duplicate=false state_version=%s",
