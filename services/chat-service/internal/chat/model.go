@@ -14,11 +14,12 @@ type SendCommand struct {
 
 // Membership is the identity confirmed by Room Service.
 type Membership struct {
-	RoomID        string `json:"room_id"`
-	ParticipantID string `json:"participant_id"`
-	DisplayName   string `json:"display_name"`
-	Role          Role   `json:"role"`
-	Connected     bool   `json:"connected"`
+	RoomID            string `json:"room_id"`
+	ParticipantID     string `json:"participant_id"`
+	DisplayName       string `json:"display_name"`
+	Role              Role   `json:"role"`
+	Connected         bool   `json:"connected"`
+	CensorshipEnabled bool   `json:"censorship_enabled"`
 }
 
 type Role string
@@ -32,6 +33,7 @@ type Message struct {
 	MessageID     string    `json:"message_id"`
 	RoomID        string    `json:"-"`
 	ParticipantID string    `json:"participant_id"`
+	DisplayName   string    `json:"display_name"`
 	Text          string    `json:"text"`
 	CreatedAt     time.Time `json:"created_at"`
 	MessageSeq    int64     `json:"messageSeq"`
@@ -39,10 +41,12 @@ type Message struct {
 
 // NewMessage excludes the session token: repositories must not store it.
 type NewMessage struct {
-	RoomID        string
-	ParticipantID string
-	CommandID     string
-	Text          string
+	RoomID            string
+	ParticipantID     string
+	CommandID         string
+	Text              string
+	DisplayName       string
+	CensorshipEnabled bool
 }
 
 type SendResult struct {
@@ -53,4 +57,11 @@ type SendResult struct {
 
 type Sequence struct {
 	MessageSeq int64 `json:"messageSeq"`
+}
+
+type Messages struct {
+	AfterSeq   int64     `json:"afterSeq"`
+	Messages   []Message `json:"messages"`
+	MessageSeq int64     `json:"messageSeq"`
+	HasMore    bool      `json:"hasMore"`
 }

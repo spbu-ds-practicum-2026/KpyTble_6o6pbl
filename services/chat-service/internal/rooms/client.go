@@ -76,36 +76,41 @@ func (c *HTTPClient) CheckMembership(ctx context.Context, roomID, sessionToken s
 	defer response.Body.Close()
 
 	switch response.StatusCode {
-	case http.StatusOK, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict:
+	case http.StatusOK, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict, http.StatusNotFound:
 		// Only these statuses have a supported response in the current contract.
 	default:
-		return chat.Membership{}, fmt.Errorf("%w: unexpected HTTP status %d", chat.ErrRoomServiceUnavailable, response.StatusCode)
+		if response.StatusCode >= 500 {
+			return chat.Membership{}, chat.ErrRoomServiceUnavailable
+		}
+		return chat.Membership{}, fmt.Errorf("%w: unexpected HTTP status %d", chat.ErrBadGateway, response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxMembershipResponseSize+1))
 	if err != nil {
 		return chat.Membership{}, roomRequestError(ctx, err)
 	}
 	if len(body) > maxMembershipResponseSize {
-		return chat.Membership{}, fmt.Errorf("%w: response is too large", chat.ErrRoomServiceUnavailable)
+		return chat.Membership{}, fmt.Errorf("%w: response is too large", chat.ErrBadGateway)
 	}
 	if response.StatusCode != http.StatusOK {
 		return chat.Membership{}, membershipError(response.StatusCode, body)
 	}
 	var result struct {
-		RoomID        string    `json:"room_id"`
-		ParticipantID string    `json:"participant_id"`
-		DisplayName   string    `json:"display_name"`
-		Role          chat.Role `json:"role"`
-		Connected     *bool     `json:"connected"`
+		RoomID            string    `json:"room_id"`
+		ParticipantID     string    `json:"participant_id"`
+		DisplayName       *string   `json:"display_name"`
+		Role              chat.Role `json:"role"`
+		Connected         *bool     `json:"connected"`
+		CensorshipEnabled *bool     `json:"censorship_enabled"`
 	}
 	if err := json.Unmarshal(body, &result); err != nil || result.RoomID != roomID ||
-		strings.TrimSpace(result.ParticipantID) == "" || result.Connected == nil ||
+		strings.TrimSpace(result.ParticipantID) == "" || result.DisplayName == nil || result.Connected == nil || result.CensorshipEnabled == nil ||
 		(result.Role != chat.RoleHost && result.Role != chat.RoleMember) {
-		return chat.Membership{}, fmt.Errorf("%w: invalid membership response", chat.ErrRoomServiceUnavailable)
+		return chat.Membership{}, fmt.Errorf("%w: invalid membership response", chat.ErrBadGateway)
 	}
 	return chat.Membership{
 		RoomID: result.RoomID, ParticipantID: result.ParticipantID,
-		DisplayName: result.DisplayName, Role: result.Role, Connected: *result.Connected,
+		DisplayName: *result.DisplayName, Role: result.Role, Connected: *result.Connected,
+		CensorshipEnabled: *result.CensorshipEnabled,
 	}, nil
 }
 
@@ -153,12 +158,16 @@ func membershipError(status int, body []byte) error {
 			return chat.ErrUnauthorized
 		case status == http.StatusForbidden && result.Error.Code == "wrong_room":
 			return chat.ErrForbidden
+		case status == http.StatusForbidden && result.Error.Code == "participant_disconnected":
+			return chat.ErrParticipantDisconnected
+		case status == http.StatusNotFound && result.Error.Code == "room_not_found":
+			return chat.ErrRoomNotFound
 		case status == http.StatusConflict && result.Error.Code == "room_closed":
 			return chat.ErrRoomClosed
 		}
 	}
 	// Do not expose arbitrary upstream response text; it may contain secrets.
-	return fmt.Errorf("%w: invalid error response", chat.ErrRoomServiceUnavailable)
+	return fmt.Errorf("%w: invalid error response", chat.ErrBadGateway)
 }
 
 func roomRequestError(ctx context.Context, err error) error {

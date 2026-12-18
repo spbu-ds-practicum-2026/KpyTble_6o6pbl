@@ -103,7 +103,7 @@ func TestInvalidConfirmedParticipantDoesNotConsumeSequence(t *testing.T) {
 		t.Run(fmt.Sprintf("participant=%q", participantID), func(t *testing.T) {
 			checker := rooms.NewFakeMembershipChecker(map[string]chat.Membership{
 				"invalid-token": {RoomID: "room-1", ParticipantID: participantID},
-				"token-1":       {RoomID: "room-1", ParticipantID: "participant-1"},
+				"token-1":       {RoomID: "room-1", ParticipantID: "participant-1", Connected: true},
 			})
 			service := chat.NewService(checker, storage.NewMemoryRepository())
 			input := command()

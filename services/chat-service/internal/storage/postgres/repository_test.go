@@ -93,8 +93,8 @@ func TestPostgresMigrationsAreRepeatable(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM chat_schema_migrations").Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("got %d migration records, want 1", count)
+	if count != 3 {
+		t.Fatalf("got %d migration records, want 3", count)
 	}
 	if _, err := pool.Exec(ctx, "UPDATE chat_schema_migrations SET checksum = 'changed'"); err != nil {
 		t.Fatal(err)

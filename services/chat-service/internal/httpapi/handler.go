@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,6 +24,7 @@ const maxRequestSize = 64 * 1024
 type ChatService interface {
 	SendMessage(ctx context.Context, command chat.SendCommand) (chat.SendResult, error)
 	GetChatSeq(ctx context.Context, roomID, sessionToken string) (chat.Sequence, error)
+	GetChatMessages(ctx context.Context, roomID, sessionToken string, afterSeq int64) (chat.Messages, error)
 }
 
 type handler struct {
@@ -40,11 +43,12 @@ func NewHandler(service ChatService, options ...Option) http.Handler {
 	mux.HandleFunc("GET /health", health)
 	mux.HandleFunc("GET /ready", h.ready)
 	mux.HandleFunc("POST /rooms/{room_id}/messages", h.sendMessage)
+	mux.HandleFunc("GET /rooms/{room_id}/messages", h.getMessages)
 	mux.HandleFunc("GET /rooms/{room_id}/messages/seq", h.getChatSeq)
 	mux.HandleFunc("/health", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("/ready", methodNotAllowed("GET, HEAD"))
 	mux.Handle("GET /chat/", http.StripPrefix("/chat", web.Handler()))
-	mux.HandleFunc("/rooms/{room_id}/messages", methodNotAllowed("POST"))
+	mux.HandleFunc("/rooms/{room_id}/messages", methodNotAllowed("GET, HEAD, POST"))
 	mux.HandleFunc("/rooms/{room_id}/messages/seq", methodNotAllowed("GET, HEAD"))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Маршрут не найден")
@@ -126,6 +130,38 @@ func (h *handler) getChatSeq(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (h *handler) getMessages(w http.ResponseWriter, r *http.Request) {
+	token, ok := bearerToken(w, r)
+	if !ok {
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(query) != 1 || len(query["afterSeq"]) != 1 {
+		writeError(w, 422, "invalid_payload", "Необходим единственный параметр afterSeq; верхнюю границу выбирает сервер")
+		return
+	}
+	value := query.Get("afterSeq")
+	valid := value != ""
+	for _, char := range value {
+		if char < '0' || char > '9' {
+			valid = false
+		}
+	}
+	after, err := strconv.ParseInt(value, 10, 64)
+	if !valid || err != nil || after < 0 {
+		writeError(w, 422, "invalid_payload", "afterSeq должен быть неотрицательным целым числом")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	result, err := h.service.GetChatMessages(ctx, r.PathValue("room_id"), token, after)
+	if err != nil {
+		serviceError(w, err)
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
 func bearerToken(w http.ResponseWriter, r *http.Request) (string, bool) {
 	headers := r.Header.Values("Authorization")
 	fields := strings.Fields(r.Header.Get("Authorization"))
@@ -151,6 +187,14 @@ func serviceError(w http.ResponseWriter, err error) {
 		writeError(w, 401, "unauthorized", "Токен отсутствует или недействителен")
 	case errors.Is(err, chat.ErrForbidden):
 		writeError(w, 403, "wrong_room", "Токен не подтверждает участие в этой комнате")
+	case errors.Is(err, chat.ErrParticipantDisconnected):
+		writeError(w, 403, "participant_disconnected", "Участник отключён от комнаты")
+	case errors.Is(err, chat.ErrRoomNotFound):
+		writeError(w, 404, "room_not_found", "Комната не найдена")
+	case errors.Is(err, chat.ErrCensorshipUnavailable):
+		writeError(w, 503, "censorship_unavailable", "Не удалось обработать сообщение; оно не опубликовано")
+	case errors.Is(err, chat.ErrBadGateway):
+		writeError(w, 502, "bad_gateway", "Некорректный ответ Room Service")
 	case errors.Is(err, chat.ErrRoomClosed):
 		writeError(w, 409, "room_closed", "Комната закрыта")
 	case errors.Is(err, chat.ErrCommandIDConflict):
@@ -158,15 +202,15 @@ func serviceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, chat.ErrInvalidCommand):
 		writeError(w, 422, "invalid_payload", "Необходимо заполнить комнату, command_id и text")
 	case errors.Is(err, chat.ErrRoomServiceTimeout):
-		writeError(w, 504, "room_service_timeout", "Истекло время ожидания Room Service")
+		writeError(w, 504, "gateway_timeout", "Истекло время ожидания Room Service")
 	case errors.Is(err, context.DeadlineExceeded):
-		writeError(w, 504, "request_timeout", "Истекло время обработки запроса; повторите действие с прежним command_id")
+		writeError(w, 504, "gateway_timeout", "Истекло время обработки запроса; повторите действие с прежним command_id")
 	case errors.Is(err, context.Canceled):
-		writeError(w, 408, "request_cancelled", "Запрос отменён")
+		writeError(w, 504, "gateway_timeout", "Запрос отменён")
 	case errors.Is(err, chat.ErrRoomServiceUnavailable):
-		writeError(w, 503, "room_service_unavailable", "Room Service временно недоступен")
+		writeError(w, 503, "service_unavailable", "Room Service временно недоступен")
 	case errors.Is(err, chat.ErrStorageUnavailable):
-		writeError(w, 503, "storage_unavailable", "Хранилище чата временно недоступно; повторите действие с прежним command_id")
+		writeError(w, 503, "service_unavailable", "Хранилище чата временно недоступно; повторите действие с прежним command_id")
 	default:
 		writeError(w, 500, "internal_error", "Внутренняя ошибка сервиса")
 	}

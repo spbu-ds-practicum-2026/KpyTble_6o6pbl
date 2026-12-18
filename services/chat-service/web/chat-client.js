@@ -122,7 +122,7 @@ export class ChatClient extends EventTarget {
         }
         if (this.pending && data.commandId === this.pending.command.commandId) {
           clearTimeout(this.retryTimer);
-          if (["room_service_unavailable", "storage_unavailable", "room_service_timeout", "request_timeout"].includes(code)) {
+          if (["service_unavailable", "gateway_timeout", "bad_gateway", "censorship_unavailable", "room_service_unavailable", "storage_unavailable", "room_service_timeout", "request_timeout"].includes(code)) {
             this.scheduleRetry();
           } else {
             const text = this.pending.command.payload.text;
@@ -213,7 +213,12 @@ export class ChatClient extends EventTarget {
   }
 
   errorText(code) {
-    return ({unauthorized: "Недействительный токен. Подключись с токеном участника комнаты.",
+    return ({service_unavailable: "Сервис временно недоступен. Отправка будет повторена.",
+      gateway_timeout: "Ответ задерживается. Повторяем отправку с прежним ID.",
+      bad_gateway: "Ошибка взаимодействия сервисов. Отправка будет повторена.",
+      censorship_unavailable: "Обработка цензуры недоступна. Сообщение не опубликовано.",
+      participant_disconnected: "Участник отключён от комнаты.",
+      unauthorized: "Недействительный токен. Подключись с токеном участника комнаты.",
       wrong_room: "Токен принадлежит другой комнате.", room_closed: "Комната закрыта.",
       command_id_conflict: "Этот ID команды уже использован с другим текстом.",
       invalid_payload: "Сервер не принял сообщение. Проверь его содержимое.",

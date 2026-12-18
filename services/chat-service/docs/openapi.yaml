@@ -1,13 +1,17 @@
-openapi: 3.0.3
+openapi: 3.1.0
 info:
-  title: Plotina Chat Service
-  version: 0.1.0
-  description: >-
-    Internal HTTP API called by API Gateway. Authors are resolved by Room Service
-    from Bearer tokens. WebSocket delivery belongs to Gateway. No chat history or
-    gap recovery endpoint has been agreed yet. Text is currently stored unchanged.
+  title: Plotina Chat Service — internal API
+  version: 2.0.0
+  description: |
+    Chat subset of the agreed Plotina contract v2. Gateway owns WebSocket delivery
+    and the initialMessageSeq boundary of each socket. All message reads and sends
+    check membership using the original Bearer token. Room Service alone owns
+    censorship_enabled; Chat DB stores dictionary, messages and command results.
 servers:
+  - url: http://localhost:8001
+    description: Contract Chat Service address
   - url: http://127.0.0.1:6767
+    description: Local Docker Compose port (configurable)
 security:
   - sessionToken: []
 paths:
@@ -17,7 +21,7 @@ paths:
       security: []
       responses:
         '200':
-          description: Process is alive; dependencies are not checked.
+          description: Process alive; dependencies not checked.
           content:
             text/plain:
               schema: {type: string, example: "i'm still standing\n"}
@@ -27,126 +31,163 @@ paths:
       security: []
       responses:
         '200':
-          description: Chat DB schema is available and Room Service health is ok.
+          description: Chat schema and Room Service health available.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Readiness'}
         '503':
-          description: A dependency is unavailable or the schema is missing.
+          description: Dependency unavailable.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Readiness'}
   /rooms/{room_id}/messages:
-    parameters:
-      - $ref: '#/components/parameters/RoomID'
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
     post:
-      operationId: sendMessage
-      description: >-
-        Retry using the original command_id and unchanged text. Deduplication key
-        is (room_id, participant_id from token, command_id). A timeout does not
-        prove that a command failed. The server never assigns a new sequence to
-        an already saved command. There is no separate send/request ID in JSON.
+      operationId: sendChatMessage
+      description: |
+        JSON <= 65536 bytes. Author, display_name and censorship_enabled are
+        resolved through membership. Disconnected senders are rejected.
+        For new commands filter before saving if enabled. Dictionary/filter failure
+        returns 503 censorship_unavailable without publishing or consuming a number.
+        Message, sequence and result are committed atomically. Retry returns saved
+        text, name, ID, timestamp and sequence without filtering again, even after
+        flag/dictionary/name changes. Compare original text, not masked text;
+        different parameters with the same command key return command_id_conflict.
+        Key is (room_id, participant_id, command_id). No flag-switching API exists.
       requestBody:
         required: true
-        description: Maximum full JSON body size is 65536 bytes.
         content:
           application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [command_id, text]
-              properties:
-                command_id: {type: string, minLength: 1}
-                text: {type: string, minLength: 1}
-            example: {command_id: cmd-7, text: 'Привет!'}
+            schema: {$ref: '#/components/schemas/SendChatMessage'}
       responses:
         '200':
-          description: New message or saved result. duplicate is always present.
+          description: New message or saved result.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/SendResult'}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
-        '409': {$ref: '#/components/responses/Error'}
-        '413': {$ref: '#/components/responses/Error'}
-        '415': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
-        '504': {$ref: '#/components/responses/Error'}
+              schema: {$ref: '#/components/schemas/ChatCommandResult'}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: getChatMessages
+      description: |
+        Server chooses the upper boundary from one database snapshot. Return at
+        most 100 messages strictly after afterSeq, ordered by messageSeq, with
+        the current committed tail and hasMore. Empty messages is valid (never
+        null). hasMore means request again after the last returned message.
+        The tail is not a new initial boundary. No client-provided toSeq or limit.
+        Gateway must reject afterSeq below the socket's initialMessageSeq.
+      parameters:
+        - name: afterSeq
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200':
+          description: Snapshot page.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChatMessages'}
         default: {$ref: '#/components/responses/Error'}
   /rooms/{room_id}/messages/seq:
-    parameters:
-      - $ref: '#/components/parameters/RoomID'
+    x-internal: true
+    parameters: [{$ref: '#/components/parameters/RoomID'}]
     get:
       operationId: getChatSeq
-      description: >-
-        Requires membership. Does not change the counter or create a room record.
-        Does not require command_id. Zero means this chat has no saved messages.
+      description: Membership required. No command_id; no changes; empty chat returns 0.
       responses:
         '200':
-          description: Last committed sequence in the room.
+          description: Last committed number.
           content:
             application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [messageSeq]
-                properties:
-                  messageSeq: {type: integer, format: int64, minimum: 0}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
-        '409': {$ref: '#/components/responses/Error'}
-        '503': {$ref: '#/components/responses/Error'}
-        '504': {$ref: '#/components/responses/Error'}
+              schema: {$ref: '#/components/schemas/ChatSequence'}
         default: {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
-    sessionToken:
-      type: http
-      scheme: bearer
-      description: Per-tab Room Service token. Never include it in broadcasts.
+    sessionToken: {type: http, scheme: bearer}
   parameters:
     RoomID:
       name: room_id
       in: path
       required: true
-      schema: {type: string, minLength: 1}
+      schema: {type: string, format: uuid}
+  responses:
+    Error:
+      description: |
+        401 unauthorized; 403 wrong_room, participant_disconnected;
+        404 room_not_found; 409 room_closed, command_id_conflict;
+        413 payload_too_large; 415 unsupported_media_type; 422 invalid_payload;
+        502 bad_gateway; 503 service_unavailable, censorship_unavailable;
+        504 gateway_timeout; 500 internal_error. Never expose secrets.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorResponse'}
   schemas:
-    Message:
+    CommandID: {type: string, minLength: 1, maxLength: 128}
+    SendChatMessage:
       type: object
       additionalProperties: false
-      required: [message_id, messageSeq, participant_id, text, created_at]
+      required: [command_id, text]
+      properties:
+        command_id: {$ref: '#/components/schemas/CommandID'}
+        text: {type: string, minLength: 1}
+    ChatMessage:
+      type: object
+      additionalProperties: false
+      required: [message_id, messageSeq, participant_id, display_name, text, created_at]
       properties:
         message_id: {type: string}
         messageSeq: {type: integer, format: int64, minimum: 1}
-        participant_id: {type: string}
-        text: {type: string}
+        participant_id: {type: string, format: uuid}
+        display_name: {type: string, description: Author name saved at send time}
+        text: {type: string, description: Saved server-processed text shared by all clients}
         created_at: {type: string, format: date-time}
-    SendResult:
+    ChatCommandResult:
       type: object
       additionalProperties: false
       required: [command_id, duplicate, message]
       properties:
-        command_id: {type: string}
+        command_id: {$ref: '#/components/schemas/CommandID'}
         duplicate: {type: boolean}
-        message: {$ref: '#/components/schemas/Message'}
+        message: {$ref: '#/components/schemas/ChatMessage'}
+    ChatSequence:
+      type: object
+      additionalProperties: false
+      required: [messageSeq]
+      properties:
+        messageSeq: {type: integer, format: int64, minimum: 0}
+    ChatMessages:
+      type: object
+      additionalProperties: false
+      required: [afterSeq, messages, messageSeq, hasMore]
+      properties:
+        afterSeq: {type: integer, format: int64, minimum: 0}
+        messages: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ChatMessage'}}
+        messageSeq: {type: integer, format: int64, minimum: 0}
+        hasMore: {type: boolean}
+    Membership:
+      type: object
+      additionalProperties: false
+      required: [room_id, participant_id, display_name, role, connected, censorship_enabled]
+      properties:
+        room_id: {type: string, format: uuid}
+        participant_id: {type: string, format: uuid}
+        display_name: {type: string}
+        role: {type: string, enum: [host, member]}
+        connected: {type: boolean}
+        censorship_enabled: {type: boolean}
     Error:
       type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
+    ErrorResponse:
+      type: object
+      additionalProperties: false
       required: [error]
       properties:
-        error:
-          type: object
-          required: [code, message]
-          properties:
-            code:
-              type: string
-              description: >-
-                unauthorized, wrong_room, room_closed, command_id_conflict,
-                invalid_payload, payload_too_large, unsupported_media_type,
-                room_service_unavailable, room_service_timeout, storage_unavailable,
-                request_timeout, request_cancelled, internal_error, not_found,
-                method_not_allowed.
-            message: {type: string}
+        error: {$ref: '#/components/schemas/Error'}
     Readiness:
       type: object
       required: [status, checks]
@@ -157,12 +198,3 @@ components:
           properties:
             database: {type: string, enum: [ok, unavailable]}
             room_service: {type: string, enum: [ok, unavailable]}
-  responses:
-    Error:
-      description: >-
-        Error with a stable code and human-readable message. Internal exceptions
-        and tokens are not exposed. HTTP 503/504 require retrying the same action
-        with its original command_id, not generating a new ID.
-      content:
-        application/json:
-          schema: {$ref: '#/components/schemas/Error'}

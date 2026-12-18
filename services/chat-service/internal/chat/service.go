@@ -19,6 +19,7 @@ type MessageRepository interface {
 	Append(ctx context.Context, message NewMessage) (SendResult, error)
 	// CurrentSeq reads the last committed room sequence; an empty chat returns 0.
 	CurrentSeq(ctx context.Context, roomID string) (int64, error)
+	ListAfter(ctx context.Context, roomID string, afterSeq int64) (Messages, error)
 }
 
 type Service struct {
@@ -42,16 +43,41 @@ func (s *Service) SendMessage(ctx context.Context, command SendCommand) (SendRes
 	if err != nil {
 		return SendResult{}, err
 	}
+	if !membership.Connected {
+		return SendResult{}, ErrParticipantDisconnected
+	}
 	result, err := s.messages.Append(ctx, NewMessage{
-		RoomID:        membership.RoomID,
-		ParticipantID: membership.ParticipantID,
-		CommandID:     command.CommandID,
-		Text:          command.Text,
+		RoomID:            membership.RoomID,
+		ParticipantID:     membership.ParticipantID,
+		CommandID:         command.CommandID,
+		Text:              command.Text,
+		DisplayName:       membership.DisplayName,
+		CensorshipEnabled: membership.CensorshipEnabled,
 	})
-	if err != nil && !errors.Is(err, ErrCommandIDConflict) {
+	if err != nil && !errors.Is(err, ErrCommandIDConflict) && !errors.Is(err, ErrCensorshipUnavailable) {
 		return SendResult{}, fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
 	}
 	return result, err
+}
+
+func (s *Service) GetChatMessages(ctx context.Context, roomID, token string, afterSeq int64) (Messages, error) {
+	if err := ctx.Err(); err != nil {
+		return Messages{}, err
+	}
+	if strings.TrimSpace(token) == "" {
+		return Messages{}, ErrUnauthorized
+	}
+	if strings.TrimSpace(roomID) == "" || afterSeq < 0 {
+		return Messages{}, ErrInvalidCommand
+	}
+	if _, err := s.checkMembership(ctx, roomID, token); err != nil {
+		return Messages{}, err
+	}
+	result, err := s.messages.ListAfter(ctx, roomID, afterSeq)
+	if err != nil {
+		return Messages{}, fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+	}
+	return result, nil
 }
 
 func (s *Service) GetChatSeq(ctx context.Context, roomID, sessionToken string) (Sequence, error) {
@@ -90,6 +116,7 @@ func validate(command SendCommand) error {
 		return ErrUnauthorized
 	}
 	if strings.TrimSpace(command.RoomID) == "" ||
+		utf8.RuneCountInString(command.CommandID) > 128 ||
 		strings.TrimSpace(command.CommandID) == "" ||
 		strings.TrimSpace(command.Text) == "" {
 		return fmt.Errorf("%w: room ID, command ID and text are required", ErrInvalidCommand)
