@@ -349,7 +349,7 @@ export function RutubePlayer({
           <i />
           <i />
         </span>
-        {adActive ? "AD" : "LIVE SYNC"}
+        {adActive ? "РЕКЛАМА" : "СИНХРОНИЗАЦИЯ"}
       </span>
     </div>
   );
@@ -360,10 +360,10 @@ export function RutubePlayer({
         {spinner}
         <div className="player-empty-state">
           <span className="player-empty-state__radar" aria-hidden="true">
-            ◎
+            🦫
           </span>
-          <h2>НЕТ СИГНАЛА</h2>
-          <p>В очереди пока нет выбранного видео. Закиньте ссылку — и экран оживёт.</p>
+          <h2>ПОКА НЕТ ВИДЕО</h2>
+          <p>Добавьте видео в очередь или выберите следующее.</p>
         </div>
       </section>
     );
@@ -377,7 +377,7 @@ export function RutubePlayer({
           <span className="player-empty-state__radar" aria-hidden="true">
             ⚠
           </span>
-          <h2>БИТЫЙ КОД ТРАНСЛЯЦИИ</h2>
+          <h2>НЕВЕРНАЯ ССЫЛКА</h2>
           <p>Не удалось распознать ссылку Rutube.</p>
           <a href={video.url} target="_blank" rel="noreferrer">
             Открыть исходную ссылку →
@@ -442,7 +442,7 @@ export function RutubePlayer({
 
           <div className="player-hud__time">
             <strong>{formatClock(displayPosition)}</strong>
-            <span>{adActive ? "РЕКЛАМА" : shownPlaying ? "В ЭФИРЕ" : "ПАУЗА"}</span>
+            <span>{adActive ? "РЕКЛАМА" : shownPlaying ? "ВОСПРОИЗВЕДЕНИЕ" : "ПАУЗА"}</span>
           </div>
         </div>
       </div>

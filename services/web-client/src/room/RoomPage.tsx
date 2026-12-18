@@ -227,7 +227,7 @@ export function RoomPage({
     <main className="page">
       <header className="room-header">
         <div className="room-identity">
-          <span className="eyebrow">СЕАНС // plotina.live</span>
+          <span className="eyebrow">КИНО НА ПЛОТИНЕ</span>
 
           <h1>
             {!roomNameOwner ? <span>Комната просмотра</span> : /\p{Script=Cyrillic}/u.test(roomNameOwner)
@@ -268,7 +268,7 @@ export function RoomPage({
           >
             <span className="connection__dot" />
             {bootstrap.demo
-              ? "ДЕМО-РЕЙС"
+              ? "ДЕМО"
               : controller.connectionStatus.toUpperCase()}
           </span>
 
@@ -297,10 +297,10 @@ export function RoomPage({
       {bootstrap.demo && (
         <div className="demo-banner" role="status">
           <span className="demo-banner__icon" aria-hidden="true">
-            🚀
+            🦫
           </span>
           <div>
-            <strong>ДЕМО-РЕЙС АКТИВЕН</strong>
+            <strong>ДЕМО НА ПЛОТИНЕ</strong>
             <span>
               Gateway не нужен: кнопки и чат меняют только этот экран.
             </span>
@@ -353,8 +353,8 @@ export function RoomPage({
             <div className="panel-heading">
               <span className="panel-heading__index">01</span>
               <div>
-                <span className="eyebrow">ПУЛЬТ УПРАВЛЕНИЯ</span>
-                <h2>Транспорт</h2>
+                <span className="eyebrow">КТО ВЗЯЛ ПУЛЬТ?</span>
+                <h2>Воспроизведение</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
                 🎛
@@ -513,7 +513,7 @@ export function RoomPage({
                 </span>
                 <span className="censor-toggle__text">
                   <strong>Цензура чата</strong>
-                  <small>{controller.state.censorshipEnabled ? "негодники ловятся плотиной" : "выключена, эфир свободный"}</small>
+                  <small>{controller.state.censorshipEnabled ? "Негодяи ловятся плотиной" : "Новые сообщения без фильтра"}</small>
                 </span>
               </label>
 
@@ -524,11 +524,11 @@ export function RoomPage({
             <div className="panel-heading">
               <span className="panel-heading__index">03</span>
               <div>
-                <span className="eyebrow">ПОРЯДОК ВЗЛЁТА</span>
-                <h2>Очередь</h2>
+                <span className="eyebrow">ВИДЕО В ОЧЕРЕДИ</span>
+                <h2>Кинозапас</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
-                🛰
+                🍿
               </span>
             </div>
 
@@ -556,7 +556,7 @@ export function RoomPage({
 
             {controller.state.queue.length === 0 ? (
               <div className="empty-state">
-                Очередь пуста. Самое время запустить ракету с ссылкой.
+                Даже Дэггетт ещё ничего не добавил. Вставьте ссылку на Rutube.
               </div>
             ) : (
               <ol className="queue">
@@ -658,11 +658,11 @@ export function RoomPage({
             <div className="panel-heading">
               <span className="panel-heading__index">04</span>
               <div>
-                <span className="eyebrow">ЭКИПАЖ НА БОРТУ</span>
+                <span className="eyebrow">КТО В ХАТКЕ</span>
                 <h2>Участники</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
-                👽
+                🦫
               </span>
             </div>
 
@@ -701,25 +701,12 @@ export function RoomPage({
             <div className="panel-heading">
               <span className="panel-heading__index">05</span>
               <div>
-                <span className="eyebrow">РАДИОЭФИР</span>
-                <h2>Чат экипажа</h2>
+                <span className="eyebrow">БОЛТОВНЯ НА ПЛОТИНЕ</span>
+                <h2>Чат</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
                 💬
               </span>
-            </div>
-
-            <div className="beaver-easter" title="Spoot!">
-              <img
-                className="beaver-easter__img"
-                src="/beavers/the-angry-beavers.jpg"
-                alt="The Angry Beavers"
-                loading="lazy"
-                referrerPolicy="no-referrer"
-              />
-              <p className="beaver-easter__text">
-                <strong>SPOOT!</strong> Бобры следят за порядком в плотине.
-              </p>
             </div>
 
             {controller.chatGap !== null && (
@@ -728,7 +715,7 @@ export function RoomPage({
                   …
                 </span>
                 <div>
-                  <strong>ПОТЕРЯН СИГНАЛ</strong>
+                  <strong>ПРОПУЩЕНО СООБЩЕНИЕ</strong>
                   <p>
                     Ждём сообщение №{controller.chatGap}. Следующие
                     уже в буфере.
@@ -742,7 +729,7 @@ export function RoomPage({
                 <div className="empty-state">Подключаем чат…</div>
               ) : controller.messages.length === 0 ? (
                 <div className="empty-state">
-                  Эфир тихий. Напишите первое сообщение.
+                  На плотине тихо. Напишите первое сообщение.
                 </div>
               ) : (
                 controller.messages.map((message) => {
@@ -778,7 +765,7 @@ export function RoomPage({
               <textarea
                 disabled={!controller.chatReady}
                 value={chatText}
-                placeholder="Сообщение в эфир..."
+                placeholder="Напишите сообщение…"
                 onChange={(event) =>
                   setChatText(event.target.value)
                 }
@@ -796,7 +783,7 @@ export function RoomPage({
                   controller.pendingChat
                 }
               >
-                {controller.pendingChat ? "…" : "🚀"}
+                {controller.pendingChat ? "…" : "➤"}
               </button>
             </form>
 

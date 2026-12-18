@@ -181,17 +181,16 @@ export default function App() {
         <header className="landing-header landing-header--beavers">
           <div className="landing-header__copy">
             <span className="eyebrow">
-              PLOTINA // WATCH PARTY CONTROL DECK
+              СМОТРИМ ВМЕСТЕ НА ПЛОТИНЕ
             </span>
             <h1>
               PLOTINA<span className="title-spark">✦</span>
             </h1>
             <p className="landing-tagline">
-              СМОТРИ ВМЕСТЕ. УПРАВЛЯЙ КАК БОГ. НЕ ДАЙ ОЧЕРЕДИ
-              УЛЕТЕТЬ В ЧЁРНУЮ ДЫРУ.
+              Собери друзей, закинь видео в очередь и смотрите вместе.
             </p>
             <p className="beaver-motto">
-              Команда «Крутые бобры» на связи. Плотина держится.
+              Норберт принёс попкорн. Дэггетт уже тянется к пульту.
             </p>
           </div>
 
@@ -216,7 +215,7 @@ export default function App() {
               !
             </span>
             <div>
-              <strong>СБОЙ СИСТЕМЫ</strong>
+              <strong>ЧТО-ТО ПОШЛО НЕ ТАК</strong>
               <p>{error}</p>
             </div>
           </div>
@@ -224,7 +223,7 @@ export default function App() {
 
         <div className="landing-grid">
           <label className="field">
-            <span>01 / ПОЗЫВНОЙ</span>
+            <span>01 / ВАШЕ ИМЯ</span>
             <input
               id="display-name"
               value={displayName}
@@ -246,7 +245,7 @@ export default function App() {
               }
             >
               <option value="host_only">ТОЛЬКО ВЕДУЩИЙ</option>
-              <option value="all">ВСЯ КОМАНДА</option>
+              <option value="all">ВСЕ УЧАСТНИКИ</option>
             </select>
           </label>
         </div>
@@ -259,7 +258,7 @@ export default function App() {
           }}
           disabled={loading}
         >
-          🚀 СОЗДАТЬ КОМНАТУ
+          <span aria-hidden="true">🦫</span> СОЗДАТЬ КОМНАТУ
         </button>
 
         <button
@@ -267,11 +266,11 @@ export default function App() {
           className="button button--demo"
           onClick={() => setBootstrap(createDemoBootstrap())}
         >
-          ✨ ДЕМО-РЕЙС БЕЗ СЕРВИСОВ
+          ✨ ДЕМО БЕЗ СЕРВИСОВ
         </button>
 
         <div className="separator">
-          <span>ИЛИ ПРИСОЕДИНИТЬСЯ К ЭКИПАЖУ</span>
+          <span>ИЛИ ВОЙТИ ПО ПРИГЛАШЕНИЮ</span>
         </div>
 
         <form className="join-form" onSubmit={handleJoin}>
@@ -297,7 +296,7 @@ export default function App() {
           </button>
         </form>
 
-        {loading && <p className="hint">СОЕДИНЕНИЕ СО СТАНЦИЕЙ...</p>}
+        {loading && <p className="hint">ПОДКЛЮЧАЕМСЯ…</p>}
 
         <footer className="landing-footer">
           Space — плей/пауза · ← → — перемотка на 10 секунд

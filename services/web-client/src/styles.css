@@ -1548,6 +1548,11 @@ select option {
   flex: 1;
 }
 
+.landing-header__copy .landing-tagline {
+  position: relative;
+  top: -8px;
+}
+
 .beaver-motto {
   margin: 18px 0 0;
   color: var(--acid);
@@ -1576,11 +1581,6 @@ select option {
   filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.55));
 }
 
-.beaver-hero__art[src*="the-angry-beavers"],
-.beaver-easter__img {
-  object-fit: cover;
-}
-
 .beaver-hero__caption {
   display: flex;
   flex-direction: column;
@@ -1603,37 +1603,6 @@ select option {
   font-weight: 800;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-}
-
-.beaver-easter {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 14px 0 16px;
-  padding: 10px 12px;
-  border: 1px dashed rgba(61, 245, 255, 0.25);
-  border-radius: 16px;
-  background: rgba(61, 245, 255, 0.05);
-}
-
-.beaver-easter__img {
-  width: 74px;
-  height: 54px;
-  object-fit: cover;
-  border-radius: 10px;
-  filter: saturate(0.9);
-}
-
-.beaver-easter__text {
-  margin: 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.beaver-easter__text strong {
-  color: var(--cyan);
-  letter-spacing: 0.12em;
 }
 
 .censor-toggle {
