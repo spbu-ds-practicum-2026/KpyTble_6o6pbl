@@ -256,7 +256,8 @@ export function useRoomController(
 
       if (
         confirm.commandId &&
-        leavingCommandRef.current === confirm.commandId
+        leavingCommandRef.current === confirm.commandId &&
+        !["service_unavailable", "gateway_timeout"].includes(confirm.error?.code ?? "")
       ) {
         leavingCommandRef.current = null;
         setLeaving(false);
@@ -314,8 +315,6 @@ export function useRoomController(
           if (status !== "connected") {
             chat.reset(null);
             publishChat();
-            leavingCommandRef.current = null;
-            setLeaving(false);
           }
         },
         onRoomState: (incoming, initialMessageSeq, sampledAt) => {

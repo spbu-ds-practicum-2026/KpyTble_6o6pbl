@@ -36,6 +36,8 @@ interface RoomSocketOptions {
 
 const MIN_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 15000;
+// Allow the Gateway's normal service timeout (3 s) before retrying.
+const COMMAND_ACK_TIMEOUT_MS = 5000;
 
 /**
  * `crypto.randomUUID()` доступен только в безопасном контексте (HTTPS и
@@ -90,6 +92,9 @@ export class RoomSocket {
 
   private readonly stateRequest = new StateRequest();
   private stateTimer: number | null = null;
+  private readonly pendingCommands = new Map<string, { wire: string; sentAt: number | null }>();
+  private commandTimer: number | null = null;
+  private awaitingReplay = false;
 
   constructor(options: RoomSocketOptions) {
     this.session = options.session;
@@ -154,6 +159,8 @@ export class RoomSocket {
       this.socket = null;
       this.clearPigWatchdog();
       this.clearStatePolling();
+      this.clearCommandTimer();
+      this.awaitingReplay = this.pendingCommands.size > 0;
 
       if (this.manuallyClosed) {
         this.setStatus("disconnected");
@@ -171,6 +178,9 @@ export class RoomSocket {
     this.clearReconnectTimer();
     this.clearPigWatchdog();
     this.clearStatePolling();
+    this.clearCommandTimer();
+    this.pendingCommands.clear();
+    this.awaitingReplay = false;
 
     this.socket?.close(1000, "Client closed connection");
     this.socket = null;
@@ -217,7 +227,10 @@ export class RoomSocket {
   }
 
   sendMessage(text: string, commandId?: string): string {
-    return this.sendCommand("sendMessage", { text }, commandId);
+    // Chat keeps its own pending command and waits for initialMessageSeq.
+    const id = commandId ?? newCommandId();
+    this.sendClientMessage({ type: "sendMessage", token: this.session.token, commandId: id, payload: { text } });
+    return id;
   }
 
   leaveRoom(): string {
@@ -260,9 +273,49 @@ export class RoomSocket {
     return this.sendCommand("setPlayback", { is_playing: isPlaying });
   }
 
-  private sendCommand(type: string, payload: object, commandId = newCommandId()): string {
-    this.sendClientMessage({ type, token: this.session.token, commandId, payload });
+  private sendCommand(type: string, payload: object): string {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN) throw new Error("WebSocket is not open");
+    const commandId = newCommandId();
+    const wire = JSON.stringify({ type, token: this.session.token, commandId, payload });
+    if (!this.awaitingReplay) socket.send(wire);
+    this.pendingCommands.set(commandId, { wire, sentAt: this.awaitingReplay ? null : performance.now() });
+    this.scheduleCommandRetry();
     return commandId;
+  }
+
+  private clearCommandTimer(): void {
+    if (this.commandTimer !== null) window.clearTimeout(this.commandTimer);
+    this.commandTimer = null;
+  }
+
+  private scheduleCommandRetry(): void {
+    this.clearCommandTimer();
+    if (this.awaitingReplay || this.socket?.readyState !== WebSocket.OPEN) return;
+    // Entries are originally sent in insertion order, but some may have just retried.
+    let deadline = Infinity;
+    for (const { sentAt } of this.pendingCommands.values()) {
+      if (sentAt !== null) deadline = Math.min(deadline, sentAt + COMMAND_ACK_TIMEOUT_MS);
+    }
+    if (deadline === Infinity) return;
+    this.commandTimer = window.setTimeout(() => this.retryCommands(false), Math.max(0, deadline - performance.now()));
+  }
+
+  private retryCommands(afterReconnect: boolean): void {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN || this.awaitingReplay) return;
+    const now = performance.now();
+    try {
+      for (const command of this.pendingCommands.values()) {
+        if (afterReconnect || command.sentAt === null || now - command.sentAt >= COMMAND_ACK_TIMEOUT_MS) {
+          socket.send(command.wire);
+          command.sentAt = performance.now();
+        }
+      }
+    } catch {
+      this.reconnect();
+    }
+    this.scheduleCommandRetry();
   }
 
   private sendRead(type: string): void {
@@ -355,6 +408,10 @@ export class RoomSocket {
         initialMessageSeq,
         sampledAt
       );
+      if (sampledAt !== undefined && this.awaitingReplay && this.socket?.readyState === WebSocket.OPEN) {
+        this.awaitingReplay = false;
+        this.retryCommands(true);
+      }
     } catch (error) {
       this.callbacks.onError?.({
         code: "INVALID_ROOM_STATE",
@@ -399,6 +456,11 @@ export class RoomSocket {
   }
 
   private handleCommandConfirm(confirm: CommandConfirmMessage): void {
+    // These failures don't tell us whether the upstream applied the command.
+    const retryable = confirm.error && ["service_unavailable", "gateway_timeout"].includes(confirm.error.code);
+    if (confirm.commandId && !retryable && this.pendingCommands.delete(confirm.commandId)) {
+      this.scheduleCommandRetry();
+    }
     this.callbacks.onCommandConfirm?.(confirm);
   }
 
