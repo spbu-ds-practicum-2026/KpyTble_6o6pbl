@@ -470,7 +470,7 @@ select option {
   font-size: clamp(28px, 4vw, 46px);
   line-height: 1;
   letter-spacing: -1.5px;
-  text-transform: uppercase;
+  overflow-wrap: anywhere;
 }
 
 .room-identity h1 span {
@@ -1528,5 +1528,180 @@ select option {
 @keyframes float {
   50% {
     transform: translateY(-6px) rotate(-5deg);
+  }
+}
+
+/* ==== Крутые бобры и разные мелочи ==== */
+
+.landing-card--beavers {
+  width: min(100%, 760px);
+}
+
+.landing-header--beavers {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.landing-header__copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.landing-header__copy .landing-tagline {
+  position: relative;
+  top: -8px;
+}
+
+.beaver-motto {
+  margin: 18px 0 0;
+  color: var(--acid);
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.beaver-hero {
+  position: relative;
+  flex: 0 0 280px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid rgba(184, 255, 61, 0.28);
+  border-radius: 20px;
+  background: radial-gradient(circle at 50% 20%, rgba(184, 255, 61, 0.14), transparent 70%);
+  transform: rotate(3deg);
+}
+
+.beaver-hero__art {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.55));
+}
+
+.beaver-hero__caption {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  text-align: center;
+}
+
+.beaver-hero__names {
+  color: var(--acid);
+  font-family: "Arial Black", Impact, system-ui, sans-serif;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.beaver-hero__tag {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.censor-toggle {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 61, 154, 0.22);
+  border-radius: 16px;
+  background: linear-gradient(120deg, rgba(255, 61, 154, 0.08), rgba(139, 92, 255, 0.06));
+  cursor: pointer;
+  transition: border-color 160ms ease, background 160ms ease;
+}
+
+.censor-toggle:hover {
+  border-color: rgba(255, 61, 154, 0.55);
+}
+
+.censor-toggle.is-on {
+  border-color: rgba(184, 255, 61, 0.42);
+  background: linear-gradient(120deg, rgba(184, 255, 61, 0.12), rgba(61, 245, 255, 0.06));
+}
+
+.censor-toggle__input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.censor-toggle__track {
+  position: relative;
+  flex: 0 0 46px;
+  height: 26px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.censor-toggle__thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);
+  transition: transform 180ms ease, background 180ms ease;
+}
+
+.censor-toggle.is-on .censor-toggle__track {
+  background: rgba(184, 255, 61, 0.24);
+  border-color: rgba(184, 255, 61, 0.55);
+}
+
+.censor-toggle.is-on .censor-toggle__thumb {
+  transform: translateX(20px);
+  background: var(--acid);
+  box-shadow: 0 0 14px rgba(184, 255, 61, 0.65);
+}
+
+.censor-toggle__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.censor-toggle__text strong {
+  color: var(--text);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.censor-toggle__text small {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.chat-form textarea {
+  min-height: 46px;
+  resize: vertical;
+}
+
+@media (max-width: 760px) {
+  .landing-header--beavers {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .beaver-hero {
+    flex-basis: auto;
+    width: 100%;
+    transform: none;
+  }
+
+  .beaver-hero__art {
+    max-height: 180px;
   }
 }

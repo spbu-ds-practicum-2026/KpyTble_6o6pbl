@@ -1,29 +1,29 @@
 import {
   type ChatMessage,
+  type ChatMessagesEvent,
   type CommandConfirmMessage,
   type ConnectionStatus,
   type GatewayError,
   type RoomState,
   type ServerMessage,
   type Session,
+  type SettingsPayload,
   normalizeChatMessage,
+  normalizeChatMessagesEvent,
   normalizeRoomState
 } from "../api/protocol";
-
-interface PendingCommand {
-  commandId: string;
-  type: string;
-  payload: Record<string, unknown>;
-}
+import { StateRequest, STATE_INTERVAL_MS } from "./stateSync";
 
 interface RoomSocketCallbacks {
   onStatusChange?: (status: ConnectionStatus) => void;
   onConnected?: () => void;
   onRoomState?: (
     state: RoomState,
-    initialMessageSeq?: number
+    initialMessageSeq?: number,
+    sampledAt?: number
   ) => void;
   onChatMessage?: (message: ChatMessage) => void;
+  onChatMessages?: (event: ChatMessagesEvent) => void;
   onCommandConfirm?: (confirm: CommandConfirmMessage) => void;
   onError?: (error: GatewayError) => void;
 }
@@ -31,12 +31,13 @@ interface RoomSocketCallbacks {
 interface RoomSocketOptions {
   session: Session;
   callbacks?: RoomSocketCallbacks;
-  retryPendingCommands?: boolean;
   heartbeatTimeoutMs?: number;
 }
 
 const MIN_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 15000;
+// Allow the Gateway's normal service timeout (3 s) before retrying.
+const COMMAND_ACK_TIMEOUT_MS = 5000;
 
 /**
  * `crypto.randomUUID()` доступен только в безопасном контексте (HTTPS и
@@ -79,26 +80,25 @@ function getDefaultWsUrl(): string {
 export class RoomSocket {
   private readonly session: Session;
   private readonly callbacks: RoomSocketCallbacks;
-  private readonly retryPendingCommands: boolean;
   private readonly heartbeatTimeoutMs: number;
 
   private socket: WebSocket | null = null;
+  private socketGeneration = 0;
   private manuallyClosed = false;
 
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private pigTimeoutTimer: number | null = null;
 
-  private readonly pendingCommands = new Map<
-    string,
-    PendingCommand
-  >();
+  private readonly stateRequest = new StateRequest();
+  private stateTimer: number | null = null;
+  private readonly pendingCommands = new Map<string, { wire: string; sentAt: number | null }>();
+  private commandTimer: number | null = null;
+  private awaitingReplay = false;
 
   constructor(options: RoomSocketOptions) {
     this.session = options.session;
     this.callbacks = options.callbacks ?? {};
-    this.retryPendingCommands =
-      options.retryPendingCommands ?? true;
     this.heartbeatTimeoutMs =
       options.heartbeatTimeoutMs ?? 20_000;
   }
@@ -118,10 +118,11 @@ export class RoomSocket {
     );
 
     const socket = new WebSocket(getDefaultWsUrl());
+    const generation = ++this.socketGeneration;
     this.socket = socket;
 
     socket.addEventListener("open", () => {
-      if (socket !== this.socket) {
+      if (socket !== this.socket || generation !== this.socketGeneration) {
         return;
       }
 
@@ -129,15 +130,13 @@ export class RoomSocket {
       this.setStatus("connected");
       this.resetPigWatchdog();
 
-      if (this.retryPendingCommands) {
-        this.resendPendingCommands();
-      }
-
       this.callbacks.onConnected?.();
+      this.getState();
+      this.stateTimer = window.setInterval(() => this.getState(), STATE_INTERVAL_MS);
     });
 
     socket.addEventListener("message", (event) => {
-      if (socket !== this.socket) {
+      if (socket !== this.socket || generation !== this.socketGeneration) {
         return;
       }
 
@@ -145,6 +144,7 @@ export class RoomSocket {
     });
 
     socket.addEventListener("error", () => {
+      if (socket !== this.socket || generation !== this.socketGeneration) return;
       this.callbacks.onError?.({
         code: "WEBSOCKET_ERROR",
         message: "Ошибка WebSocket-соединения"
@@ -152,12 +152,15 @@ export class RoomSocket {
     });
 
     socket.addEventListener("close", () => {
-      if (socket !== this.socket) {
+      if (socket !== this.socket || generation !== this.socketGeneration) {
         return;
       }
 
       this.socket = null;
       this.clearPigWatchdog();
+      this.clearStatePolling();
+      this.clearCommandTimer();
+      this.awaitingReplay = this.pendingCommands.size > 0;
 
       if (this.manuallyClosed) {
         this.setStatus("disconnected");
@@ -170,14 +173,23 @@ export class RoomSocket {
 
   close(): void {
     this.manuallyClosed = true;
+    this.socketGeneration += 1;
 
     this.clearReconnectTimer();
     this.clearPigWatchdog();
+    this.clearStatePolling();
+    this.clearCommandTimer();
+    this.pendingCommands.clear();
+    this.awaitingReplay = false;
 
     this.socket?.close(1000, "Client closed connection");
     this.socket = null;
 
     this.setStatus("disconnected");
+  }
+
+  reconnect(): void {
+    this.socket?.close(4001, "Retry room connection");
   }
 
   playpause(): string {
@@ -210,12 +222,15 @@ export class RoomSocket {
     });
   }
 
-  setSettings(mode: "host_only" | "all"): string {
-    return this.sendCommand("setSettings", { mode });
+  setSettings(payload: SettingsPayload): string {
+    return this.sendCommand("setSettings", payload);
   }
 
-  sendMessage(text: string): string {
-    return this.sendCommand("sendMessage", { text });
+  sendMessage(text: string, commandId?: string): string {
+    // Chat keeps its own pending command and waits for initialMessageSeq.
+    const id = commandId ?? newCommandId();
+    this.sendClientMessage({ type: "sendMessage", token: this.session.token, commandId: id, payload: { text } });
+    return id;
   }
 
   leaveRoom(): string {
@@ -223,38 +238,84 @@ export class RoomSocket {
   }
 
   getState(): void {
-    this.sendRead("getState");
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    const requestId = newCommandId();
+    if (!this.stateRequest.start(requestId, performance.now())) return;
+    try {
+      this.sendClientMessage({
+        type: "getState", token: this.session.token,
+        roomId: this.session.roomId, requestId, payload: {}
+      });
+    } catch {
+      this.stateRequest.clear();
+    }
+  }
+
+  private clearStatePolling(): void {
+    if (this.stateTimer !== null) window.clearInterval(this.stateTimer);
+    this.stateTimer = null;
+    this.stateRequest.clear();
   }
 
   getChatSeq(): void {
     this.sendRead("getChatSeq");
   }
 
-  private sendCommand(
-    type: string,
-    payload: Record<string, unknown>
-  ): string {
-    const commandId = newCommandId();
-
-    this.pendingCommands.set(commandId, {
-      commandId,
-      type,
-      payload
+  getChatMessages(afterSeq: number): void {
+    this.sendClientMessage({
+      type: "getChatMessages",
+      token: this.session.token,
+      payload: { afterSeq }
     });
+  }
 
-    try {
-      this.sendClientMessage({
-        type,
-        token: this.session.token,
-        commandId,
-        payload
-      });
-    } catch (error) {
-      this.pendingCommands.delete(commandId);
-      throw error;
-    }
+  setPlayback(isPlaying: boolean): string {
+    return this.sendCommand("setPlayback", { is_playing: isPlaying });
+  }
 
+  private sendCommand(type: string, payload: object): string {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN) throw new Error("WebSocket is not open");
+    const commandId = newCommandId();
+    const wire = JSON.stringify({ type, token: this.session.token, commandId, payload });
+    if (!this.awaitingReplay) socket.send(wire);
+    this.pendingCommands.set(commandId, { wire, sentAt: this.awaitingReplay ? null : performance.now() });
+    this.scheduleCommandRetry();
     return commandId;
+  }
+
+  private clearCommandTimer(): void {
+    if (this.commandTimer !== null) window.clearTimeout(this.commandTimer);
+    this.commandTimer = null;
+  }
+
+  private scheduleCommandRetry(): void {
+    this.clearCommandTimer();
+    if (this.awaitingReplay || this.socket?.readyState !== WebSocket.OPEN) return;
+    // Entries are originally sent in insertion order, but some may have just retried.
+    let deadline = Infinity;
+    for (const { sentAt } of this.pendingCommands.values()) {
+      if (sentAt !== null) deadline = Math.min(deadline, sentAt + COMMAND_ACK_TIMEOUT_MS);
+    }
+    if (deadline === Infinity) return;
+    this.commandTimer = window.setTimeout(() => this.retryCommands(false), Math.max(0, deadline - performance.now()));
+  }
+
+  private retryCommands(afterReconnect: boolean): void {
+    const socket = this.socket;
+    if (socket?.readyState !== WebSocket.OPEN || this.awaitingReplay) return;
+    const now = performance.now();
+    try {
+      for (const command of this.pendingCommands.values()) {
+        if (afterReconnect || command.sentAt === null || now - command.sentAt >= COMMAND_ACK_TIMEOUT_MS) {
+          socket.send(command.wire);
+          command.sentAt = performance.now();
+        }
+      }
+    } catch {
+      this.reconnect();
+    }
+    this.scheduleCommandRetry();
   }
 
   private sendRead(type: string): void {
@@ -291,12 +352,22 @@ export class RoomSocket {
         this.handlePig(message.pigId);
         return;
 
-      case "sendState":
-        this.handleSendState(message.state, message.initialMessageSeq);
+      case "sendState": {
+        const sampledAt = message.requestId === undefined
+          ? undefined
+          : this.stateRequest.accept(message.requestId, performance.now());
+        if (sampledAt !== null) {
+          this.handleSendState(message.state, message.initialMessageSeq, sampledAt);
+        }
         return;
+      }
 
       case "sendMessage":
         this.handleSendMessage(message.message);
+        return;
+
+      case "chatMessages":
+        this.handleChatMessages(message);
         return;
 
       case "commandConfirm":
@@ -328,13 +399,19 @@ export class RoomSocket {
 
   private handleSendState(
     payload: Parameters<typeof normalizeRoomState>[0],
-    initialMessageSeq?: number
+    initialMessageSeq?: number,
+    sampledAt?: number
   ): void {
     try {
       this.callbacks.onRoomState?.(
         normalizeRoomState(payload, this.session.roomId),
-        initialMessageSeq
+        initialMessageSeq,
+        sampledAt
       );
+      if (sampledAt !== undefined && this.awaitingReplay && this.socket?.readyState === WebSocket.OPEN) {
+        this.awaitingReplay = false;
+        this.retryCommands(true);
+      }
     } catch (error) {
       this.callbacks.onError?.({
         code: "INVALID_ROOM_STATE",
@@ -362,28 +439,29 @@ export class RoomSocket {
     }
   }
 
-  private handleCommandConfirm(confirm: CommandConfirmMessage): void {
-    if (typeof confirm.commandId === "string") {
-      this.pendingCommands.delete(confirm.commandId);
+  private handleChatMessages(
+    payload: Parameters<typeof normalizeChatMessagesEvent>[0]
+  ): void {
+    try {
+      this.callbacks.onChatMessages?.(normalizeChatMessagesEvent(payload));
+    } catch (error) {
+      this.callbacks.onError?.({
+        code: "INVALID_CHAT_PAGE",
+        message:
+          error instanceof Error
+            ? error.message
+            : "Некорректная страница сообщений"
+      });
     }
-
-    this.callbacks.onCommandConfirm?.(confirm);
   }
 
-  private resendPendingCommands(): void {
-    for (const pending of this.pendingCommands.values()) {
-      try {
-        this.sendClientMessage({
-          type: pending.type,
-          token: this.session.token,
-          commandId: pending.commandId,
-          payload: pending.payload
-        });
-      } catch {
-        // Соединение уже закрыто — команда останется в очереди
-        // и будет отправлена после следующего переподключения.
-      }
+  private handleCommandConfirm(confirm: CommandConfirmMessage): void {
+    // These failures don't tell us whether the upstream applied the command.
+    const retryable = confirm.error && ["service_unavailable", "gateway_timeout"].includes(confirm.error.code);
+    if (confirm.commandId && !retryable && this.pendingCommands.delete(confirm.commandId)) {
+      this.scheduleCommandRetry();
     }
+    this.callbacks.onCommandConfirm?.(confirm);
   }
 
   private resetPigWatchdog(): void {

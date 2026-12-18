@@ -1,47 +1,37 @@
 const titleCache = new Map<string, string | null>();
 
+interface RutubeLocation {
+  videoId: string;
+  query: string;
+}
+
+/**
+ * Совместимо с Room Service: поддерживаем rutube.ru / www.rutube.ru,
+ * пути /video/{id}/ и /play/embed/{id}/ (в т.ч. private/{id}) и query.
+ * Query приватного доступа (p=...) не теряем при построении embed.
+ */
+function parseRutubeLocation(sourceUrl: string): RutubeLocation | null {
+  const match = /^https?:\/\/(?:www\.)?rutube\.ru\/(?:video|play\/embed)\/(?:private\/)?([A-Za-z0-9_-]+)\/?(\?.*)?$/i.exec(sourceUrl.trim());
+  return match ? { videoId: match[1], query: match[2] ?? "" } : null;
+}
+
 export function getRutubeVideoId(sourceUrl: string): string | null {
-  try {
-    const url = new URL(sourceUrl);
-
-    if (
-      url.hostname !== "rutube.ru" &&
-      url.hostname !== "www.rutube.ru"
-    ) {
-      return null;
-    }
-
-    const pathParts = url.pathname
-      .split("/")
-      .filter((part) => part.length > 0);
-
-    const videoIndex = pathParts.indexOf("video");
-
-    if (videoIndex === -1 || !pathParts[videoIndex + 1]) {
-      return null;
-    }
-
-    return pathParts[videoIndex + 1];
-  } catch {
-    return null;
-  }
+  return parseRutubeLocation(sourceUrl)?.videoId ?? null;
 }
 
-export function getRutubeEmbedUrl(
-  sourceUrl: string
-): string | null {
-  const videoId = getRutubeVideoId(sourceUrl);
+export function getRutubeEmbedUrl(sourceUrl: string): string | null {
+  const loc = parseRutubeLocation(sourceUrl);
+  if (!loc) return null;
 
-  if (!videoId) {
-    return null;
-  }
+  const base = `https://rutube.ru/play/embed/${encodeURIComponent(loc.videoId)}/`;
 
-  return `https://rutube.ru/play/embed/${encodeURIComponent(
-    videoId
-  )}`;
+  // Сохраняем query (например p=... для приватного доступа).
+  return `${base}${loc.query}`;
 }
 
-export function getCachedRutubeTitle(videoId: string): string | null | undefined {
+export function getCachedRutubeTitle(
+  videoId: string
+): string | null | undefined {
   return titleCache.get(videoId);
 }
 
@@ -55,16 +45,10 @@ export async function fetchRutubeTitle(
   signal?: AbortSignal
 ): Promise<string | null> {
   const videoId = getRutubeVideoId(sourceUrl);
-
-  if (!videoId) {
-    return null;
-  }
+  if (!videoId) return null;
 
   const cached = titleCache.get(videoId);
-
-  if (cached !== undefined) {
-    return cached;
-  }
+  if (cached !== undefined) return cached;
 
   const apiBase =
     import.meta.env.VITE_RUTUBE_API_BASE_URL?.trim() || "/rutube-api";
@@ -73,7 +57,6 @@ export async function fetchRutubeTitle(
     `${apiBase}/video/${encodeURIComponent(videoId)}/?format=json`,
     { signal }
   );
-
   if (!response.ok) {
     throw new Error(`Rutube responded with ${response.status}`);
   }

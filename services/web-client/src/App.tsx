@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from "react";
 import type { ControlMode, RoomBootstrap } from "./api/protocol";
 import { ApiError, createRoom, joinRoom } from "./api/restClient";
+import { userErrorMessage } from "./api/userError";
 import { RoomPage } from "./room/RoomPage";
 import { createDemoBootstrap } from "./room/demoBootstrap";
-import { clearSession, saveSession } from "./room/sessionStorage";
+import { clearSession, loadSession, saveSession } from "./room/sessionStorage";
 
 function getInviteCodeFromUrl(): string {
   const url = new URL(window.location.href);
@@ -35,39 +36,90 @@ function isDemoRequested(): boolean {
   );
 }
 
+function makeResumeBootstrap(
+  session: ReturnType<typeof loadSession>
+): RoomBootstrap | null {
+  if (!session) {
+    return null;
+  }
+
+  const inviteCode = session.inviteCode ?? "";
+  const inviteLink =
+    session.inviteLink ??
+    (inviteCode
+      ? `${window.location.origin}/?invite=${encodeURIComponent(inviteCode)}`
+      : window.location.href);
+
+  return {
+    session,
+    inviteCode,
+    inviteLink,
+    // Плейсхолдер. Фактическое состояние придёт через WS getState.
+    state: {
+      roomId: session.roomId,
+      status: "active",
+      controlMode: "host_only",
+      censorshipEnabled: false,
+      stateVersion: -1,
+      currentVideoId: null,
+      playback: {
+        videoId: null,
+        positionSeconds: 0,
+        isPlaying: false
+      },
+      queue: [],
+      participants: []
+    }
+  };
+}
+
 export default function App() {
   const [displayName, setDisplayName] = useState("Alice");
   const [inviteCode, setInviteCode] = useState(getInviteCodeFromUrl);
   const [controlMode, setControlMode] =
     useState<ControlMode>("host_only");
   const [bootstrap, setBootstrap] = useState<RoomBootstrap | null>(
-    () => (isDemoRequested() ? createDemoBootstrap() : null)
+    () => {
+      if (isDemoRequested()) {
+        return createDemoBootstrap();
+      }
+
+      // При переходе по приглашению в другую комнату не восстанавливаем
+      // старую сессию — пользователь явно хочет войти по коду.
+      const session = loadSession();
+      const invite = getInviteCodeFromUrl();
+      if (invite && invite !== session?.inviteCode) {
+        return null;
+      }
+
+      return makeResumeBootstrap(session);
+    }
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   async function run(
-    operation: () => Promise<RoomBootstrap>
+    operation: () => Promise<RoomBootstrap>,
+    creating = false
   ): Promise<void> {
     setLoading(true);
     setError("");
 
     try {
       const result = await operation();
+      // Room Service lists active participants in join order. Capture the
+      // first name once, rather than renaming the room on host handover.
+      result.session.roomNameOwner = creating
+        ? result.session.displayName
+        : result.state.participants[0]?.displayName;
 
       saveSession(result.session);
       rememberInvite(result);
       setBootstrap(result);
     } catch (caughtError) {
-      if (caughtError instanceof ApiError) {
-        setError(`${caughtError.code}: ${caughtError.message}`);
-      } else {
-        setError(
-          caughtError instanceof Error
-            ? caughtError.message
-            : "Произошла неизвестная ошибка"
-        );
-      }
+      setError(caughtError instanceof ApiError
+        ? userErrorMessage(caughtError.code, caughtError.status)
+        : userErrorMessage(""));
     } finally {
       setLoading(false);
     }
@@ -80,7 +132,7 @@ export default function App() {
       return;
     }
 
-    await run(() => createRoom(name, controlMode));
+    await run(() => createRoom(name, controlMode), true);
   }
 
   async function handleJoin(event: FormEvent): Promise<void> {
@@ -96,36 +148,65 @@ export default function App() {
     await run(() => joinRoom(code, name));
   }
 
-  function handleLeave(): void {
+  function handleLeave(reason?: string): void {
     clearSession();
     setBootstrap(null);
+    if (reason) {
+      setError(reason);
+    }
   }
 
   if (bootstrap) {
     return (
-      <RoomPage bootstrap={bootstrap} onLeave={handleLeave} />
+      <RoomPage
+        bootstrap={bootstrap}
+        onLeave={handleLeave}
+        onSessionError={(message) => {
+          clearSession();
+          setBootstrap(null);
+          setError(message);
+        }}
+      />
     );
   }
 
   return (
     <main className="landing">
-      <section className="landing-card">
+      <section className="landing-card landing-card--beavers">
         <span className="corner corner--tl" aria-hidden="true" />
         <span className="corner corner--tr" aria-hidden="true" />
         <span className="corner corner--bl" aria-hidden="true" />
         <span className="corner corner--br" aria-hidden="true" />
 
-        <header className="landing-header">
-          <span className="eyebrow">
-            ПЛОТИНА // ПУЛЬТ СОВМЕСТНОГО ПРОСМОТРА
-          </span>
-          <h1>
-            ПЛОТИНА<span className="title-spark">✦</span>
-          </h1>
-          <p className="landing-tagline">
-            СМОТРИ ВМЕСТЕ. УПРАВЛЯЙ КАК БОГ. НЕ ДАЙ ОЧЕРЕДИ
-            УЛЕТЕТЬ В ЧЁРНУЮ ДЫРУ.
-          </p>
+        <header className="landing-header landing-header--beavers">
+          <div className="landing-header__copy">
+            <span className="eyebrow">
+              СМОТРИМ ВМЕСТЕ НА ПЛОТИНЕ
+            </span>
+            <h1>
+              PLOTINA<span className="title-spark">✦</span>
+            </h1>
+            <p className="landing-tagline">
+              Собери друзей, закинь видео в очередь и смотрите вместе.
+            </p>
+            <p className="beaver-motto">
+              Норберт принёс попкорн. Дэггетт уже тянется к пульту.
+            </p>
+          </div>
+
+          <figure className="beaver-hero" aria-label="Крутые бобры">
+            <img
+              className="beaver-hero__art"
+              src="/beavers/angry-beavers.png"
+              alt="Норберт и Дэггетт — Крутые бобры"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+            />
+            <figcaption className="beaver-hero__caption">
+              <span className="beaver-hero__names">Norbert &amp; Daggett</span>
+              <span className="beaver-hero__tag">крутые бобры одобряют</span>
+            </figcaption>
+          </figure>
         </header>
 
         {error && (
@@ -134,7 +215,7 @@ export default function App() {
               !
             </span>
             <div>
-              <strong>СБОЙ СИСТЕМЫ</strong>
+              <strong>ЧТО-ТО ПОШЛО НЕ ТАК</strong>
               <p>{error}</p>
             </div>
           </div>
@@ -142,7 +223,7 @@ export default function App() {
 
         <div className="landing-grid">
           <label className="field">
-            <span>01 / ПОЗЫВНОЙ</span>
+            <span>01 / ВАШЕ ИМЯ</span>
             <input
               id="display-name"
               value={displayName}
@@ -164,7 +245,7 @@ export default function App() {
               }
             >
               <option value="host_only">ТОЛЬКО ВЕДУЩИЙ</option>
-              <option value="all">ВСЯ КОМАНДА</option>
+              <option value="all">ВСЕ УЧАСТНИКИ</option>
             </select>
           </label>
         </div>
@@ -177,7 +258,7 @@ export default function App() {
           }}
           disabled={loading}
         >
-          🚀 СОЗДАТЬ КОМНАТУ
+          <span aria-hidden="true">🦫</span> СОЗДАТЬ КОМНАТУ
         </button>
 
         <button
@@ -185,11 +266,11 @@ export default function App() {
           className="button button--demo"
           onClick={() => setBootstrap(createDemoBootstrap())}
         >
-          ✨ ДЕМО-РЕЙС БЕЗ СЕРВИСОВ
+          ✨ ДЕМО БЕЗ СЕРВИСОВ
         </button>
 
         <div className="separator">
-          <span>ИЛИ ПРИСОЕДИНИТЬСЯ К ЭКИПАЖУ</span>
+          <span>ИЛИ ВОЙТИ ПО ПРИГЛАШЕНИЮ</span>
         </div>
 
         <form className="join-form" onSubmit={handleJoin}>
@@ -215,7 +296,7 @@ export default function App() {
           </button>
         </form>
 
-        {loading && <p className="hint">СОЕДИНЕНИЕ СО СТАНЦИЕЙ...</p>}
+        {loading && <p className="hint">ПОДКЛЮЧАЕМСЯ…</p>}
 
         <footer className="landing-footer">
           Space — плей/пауза · ← → — перемотка на 10 секунд

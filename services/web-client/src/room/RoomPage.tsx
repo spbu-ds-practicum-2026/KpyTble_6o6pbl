@@ -6,13 +6,16 @@ import {
   type KeyboardEvent as ReactKeyboardEvent
 } from "react";
 import type { ChatMessage, RoomBootstrap } from "../api/protocol";
+import { userErrorMessage } from "../api/userError";
 import { RutubePlayer } from "../player/RutubePlayer";
 import { useRutubeTitles } from "../player/useRutubeTitles";
+import { saveSession } from "./sessionStorage";
 import { useRoomController } from "./useRoomController";
 
 interface RoomPageProps {
   bootstrap: RoomBootstrap;
-  onLeave: () => void;
+  onLeave: (reason?: string) => void;
+  onSessionError: (message: string) => void;
 }
 
 function formatTime(value: string): string {
@@ -37,16 +40,31 @@ function initial(value: string): string {
 
 export function RoomPage({
   bootstrap,
-  onLeave
+  onLeave,
+  onSessionError
 }: RoomPageProps) {
   const controller = useRoomController(bootstrap, {
-    onLeft: onLeave
+    onLeft: () => onLeave(),
+    onSessionInvalid: onSessionError
   });
   const videoTitles = useRutubeTitles(controller.state.queue);
   const currentVideo =
     controller.state.queue.find(
       (item) => item.id === controller.state.currentVideoId
     ) ?? null;
+  const onlineParticipants = controller.state.participants.filter(
+    (p) => p.connected
+  );
+  const [roomNameOwner, setRoomNameOwner] = useState(() => bootstrap.session.roomNameOwner?.trim());
+  const firstParticipantName = controller.state.participants[0]?.displayName.trim();
+
+  useEffect(() => {
+    if (roomNameOwner || !firstParticipantName) return;
+    setRoomNameOwner(firstParticipantName);
+    if (!bootstrap.demo) {
+      saveSession({ ...bootstrap.session, roomNameOwner: firstParticipantName });
+    }
+  }, [bootstrap.demo, bootstrap.session, firstParticipantName, roomNameOwner]);
 
   function authorOf(message: ChatMessage): {
     name: string;
@@ -78,11 +96,13 @@ export function RoomPage({
   const [seekPosition, setSeekPosition] = useState(
     String(bootstrap.state.playback.positionSeconds)
   );
+  const [settingsPending, setSettingsPending] = useState(false);
 
   const copyTimerRef = useRef<number | null>(null);
   const seekBaseRef = useRef(
     bootstrap.state.playback.positionSeconds
   );
+  const seekInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     return () => {
@@ -94,31 +114,46 @@ export function RoomPage({
 
   useEffect(() => {
     seekBaseRef.current = controller.state.playback.positionSeconds;
-    setSeekPosition(
-      controller.state.playback.positionSeconds.toFixed(1)
-    );
+    if (document.activeElement !== seekInputRef.current) {
+      setSeekPosition(controller.state.playback.positionSeconds.toFixed(1));
+    }
   }, [controller.state.playback.positionSeconds]);
 
   async function copyValue(value: string, label: string): Promise<void> {
+    if (!value) return;
     try {
       await navigator.clipboard.writeText(value);
       setCopied(label);
-
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied("");
-        copyTimerRef.current = null;
-      }, 1500);
     } catch {
-      setCopied("");
+      // Fallback для небезопасного контекста / старых браузеров.
+      const area = document.createElement("textarea");
+      area.value = value;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try {
+        document.execCommand("copy");
+        setCopied(label);
+      } catch {
+        setCopied("");
+        document.body.removeChild(area);
+        return;
+      }
+      document.body.removeChild(area);
     }
+
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied("");
+      copyTimerRef.current = null;
+    }, 1500);
   }
 
-  function seekBy(delta: number): void {
-    const next = Math.max(0, seekBaseRef.current + delta);
+  function seekToPosition(position: number): void {
+    const next = Math.max(0, position);
     seekBaseRef.current = next;
     controller.seek(next);
   }
@@ -153,7 +188,8 @@ export function RoomPage({
   function handleChatKeyDown(
     event: ReactKeyboardEvent<HTMLTextAreaElement>
   ): void {
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    // Enter — отправить. Shift+Enter — новая строка.
+    if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submitChat();
     }
@@ -168,8 +204,7 @@ export function RoomPage({
       return;
     }
 
-    seekBaseRef.current = position;
-    controller.seek(position);
+    seekToPosition(position);
   }
 
   function moveQueue(index: number, delta: number): void {
@@ -192,16 +227,15 @@ export function RoomPage({
     <main className="page">
       <header className="room-header">
         <div className="room-identity">
-          <span className="eyebrow">СЕАНС // plotina.live</span>
+          <span className="eyebrow">КИНО НА ПЛОТИНЕ</span>
 
           <h1>
-            <span>Комната</span> {bootstrap.state.roomId}
+            {!roomNameOwner ? <span>Комната просмотра</span> : /\p{Script=Cyrillic}/u.test(roomNameOwner)
+              ? <><span>Комната</span> «{roomNameOwner}»</>
+              : <>{roomNameOwner}’s <span>Room</span></>}
           </h1>
 
           <div className="room-meta">
-            <span className="meta-chip">
-              v{controller.state.stateVersion}
-            </span>
             <span className="meta-chip">
               {controller.state.controlMode}
             </span>
@@ -215,14 +249,15 @@ export function RoomPage({
             type="button"
             className="invite-code"
             onClick={() => {
-              void copyValue(bootstrap.inviteCode, "код");
+              void copyValue(bootstrap.inviteCode, "code");
             }}
-            title="Скопировать код приглашения"
+            title="Copy invite code"
+            disabled={!bootstrap.inviteCode}
           >
-            <span>КОД ПРИГЛАШЕНИЯ</span>
-            <strong>{bootstrap.inviteCode}</strong>
+            <span>INVITE CODE</span>
+            <strong>{bootstrap.inviteCode || "—"}</strong>
             <span className="invite-code__icon">
-              {copied === "код" ? "✓" : "⧉"}
+              {copied === "code" ? "✓" : "⧉"}
             </span>
           </button>
         </div>
@@ -233,7 +268,7 @@ export function RoomPage({
           >
             <span className="connection__dot" />
             {bootstrap.demo
-              ? "ДЕМО-РЕЙС"
+              ? "ДЕМО"
               : controller.connectionStatus.toUpperCase()}
           </span>
 
@@ -241,10 +276,11 @@ export function RoomPage({
             type="button"
             className="button button--ghost"
             onClick={() => {
-              void copyValue(bootstrap.inviteLink, "ссылка");
+              void copyValue(bootstrap.inviteLink, "link");
             }}
+            disabled={!bootstrap.inviteLink}
           >
-            {copied === "ссылка" ? "✓ СКОПИРОВАНО" : "⧉ ССЫЛКА"}
+            {copied === "link" ? "✓ COPIED" : "⧉ COPY LINK"}
           </button>
 
           <button
@@ -261,10 +297,10 @@ export function RoomPage({
       {bootstrap.demo && (
         <div className="demo-banner" role="status">
           <span className="demo-banner__icon" aria-hidden="true">
-            🚀
+            🦫
           </span>
           <div>
-            <strong>ДЕМО-РЕЙС АКТИВЕН</strong>
+            <strong>ДЕМО НА ПЛОТИНЕ</strong>
             <span>
               Gateway не нужен: кнопки и чат меняют только этот экран.
             </span>
@@ -279,8 +315,7 @@ export function RoomPage({
             !
           </span>
           <div>
-            <strong>{controller.lastError.code}</strong>
-            <p>{controller.lastError.message}</p>
+            <p>{userErrorMessage(controller.lastError.code)}</p>
           </div>
           <button
             type="button"
@@ -295,7 +330,10 @@ export function RoomPage({
       <div className="room-grid">
         <section className="main-column">
           <RutubePlayer
+            key={currentVideo?.id ?? "empty"}
             video={currentVideo}
+            sampledAt={controller.playbackSample.sampledAt}
+            stateVersion={controller.state.stateVersion}
             videoTitle={
               currentVideo ? videoTitles[currentVideo.id] : undefined
             }
@@ -306,15 +344,17 @@ export function RoomPage({
             canControl={controller.canControl}
             demo={bootstrap.demo === true}
             onPlayPause={controller.playpause}
-            onSeekBy={seekBy}
+            onSeek={seekToPosition}
+            onSetPlayback={controller.setPlayback}
+            onRequestSync={controller.synchronizeState}
           />
 
           <section className="panel panel--transport">
             <div className="panel-heading">
               <span className="panel-heading__index">01</span>
               <div>
-                <span className="eyebrow">ПУЛЬТ УПРАВЛЕНИЯ</span>
-                <h2>Транспорт</h2>
+                <span className="eyebrow">КТО ВЗЯЛ ПУЛЬТ?</span>
+                <h2>Воспроизведение</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
                 🎛
@@ -325,7 +365,7 @@ export function RoomPage({
               <button
                 type="button"
                 className="transport-button"
-                onClick={() => seekBy(-10)}
+                onClick={() => seekToPosition(seekBaseRef.current - 10)}
                 disabled={!controller.canControl}
               >
                 <span className="transport-button__glyph">↺</span>
@@ -351,7 +391,7 @@ export function RoomPage({
               <button
                 type="button"
                 className="transport-button"
-                onClick={() => seekBy(10)}
+                onClick={() => seekToPosition(seekBaseRef.current + 10)}
                 disabled={!controller.canControl}
               >
                 <span className="transport-button__glyph">↻</span>
@@ -363,6 +403,7 @@ export function RoomPage({
                 className="transport-button"
                 onClick={controller.nextVideo}
                 disabled={!controller.canControl}
+                title="Next shows next video at 0:00 on pause"
               >
                 <span className="transport-button__glyph">⏭</span>
                 <span>Следующее</span>
@@ -376,6 +417,7 @@ export function RoomPage({
               <div className="seek-console__row">
                 <input
                   id="seek-position"
+                  ref={seekInputRef}
                   min="0"
                   step="0.1"
                   type="number"
@@ -424,10 +466,7 @@ export function RoomPage({
                   <span className="eyebrow">ДОСТУП К ПУЛЬТУ</span>
                   <h2>Режим управления</h2>
                 </div>
-                <span
-                  className="panel-heading__icon"
-                  aria-hidden="true"
-                >
+                <span className="panel-heading__icon" aria-hidden="true">
                   🔐
                 </span>
               </div>
@@ -442,7 +481,11 @@ export function RoomPage({
                         ? "is-active"
                         : ""
                     }`}
-                    onClick={() => controller.setSettings(mode)}
+                    onClick={() => {
+                      setSettingsPending(true);
+                      controller.setSettings({ mode });
+                      window.setTimeout(() => setSettingsPending(false), 300);
+                    }}
                   >
                     {mode === "host_only"
                       ? "Только ведущий"
@@ -451,9 +494,29 @@ export function RoomPage({
                 ))}
               </div>
 
-              <p className="hint">
-                Переключать режим может только ведущий.
-              </p>
+              <label className={`censor-toggle ${controller.state.censorshipEnabled ? "is-on" : ""}`}>
+                <input
+                  className="censor-toggle__input"
+                  type="checkbox"
+                  checked={controller.state.censorshipEnabled}
+                  disabled={!controller.canSetSettings || settingsPending}
+                  onChange={(event) => {
+                    setSettingsPending(true);
+                    controller.setSettings({
+                      censorship_enabled: event.target.checked
+                    });
+                    window.setTimeout(() => setSettingsPending(false), 300);
+                  }}
+                />
+                <span className="censor-toggle__track" aria-hidden="true">
+                  <span className="censor-toggle__thumb" />
+                </span>
+                <span className="censor-toggle__text">
+                  <strong>Цензура чата</strong>
+                  <small>{controller.state.censorshipEnabled ? "Негодяи ловятся плотиной" : "Новые сообщения без фильтра"}</small>
+                </span>
+              </label>
+
             </section>
           )}
 
@@ -461,11 +524,11 @@ export function RoomPage({
             <div className="panel-heading">
               <span className="panel-heading__index">03</span>
               <div>
-                <span className="eyebrow">ПОРЯДОК ВЗЛЁТА</span>
-                <h2>Очередь</h2>
+                <span className="eyebrow">ВИДЕО В ОЧЕРЕДИ</span>
+                <h2>Кинозапас</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
-                🛰
+                🍿
               </span>
             </div>
 
@@ -493,7 +556,7 @@ export function RoomPage({
 
             {controller.state.queue.length === 0 ? (
               <div className="empty-state">
-                Очередь пуста. Самое время запустить ракету с ссылкой.
+                Даже Дэггетт ещё ничего не добавил. Вставьте ссылку на Rutube.
               </div>
             ) : (
               <ol className="queue">
@@ -595,51 +658,41 @@ export function RoomPage({
             <div className="panel-heading">
               <span className="panel-heading__index">04</span>
               <div>
-                <span className="eyebrow">ЭКИПАЖ НА БОРТУ</span>
+                <span className="eyebrow">КТО В ХАТКЕ</span>
                 <h2>Участники</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
-                👽
+                🦫
               </span>
             </div>
 
-            {controller.state.participants.length === 0 ? (
+            {onlineParticipants.length === 0 ? (
               <div className="empty-state">
-                Gateway пока не вернул список участников.
+                {controller.state.participants.length === 0
+                  ? "Gateway пока не вернул список участников."
+                  : "Сейчас в сети никого нет."}
               </div>
             ) : (
               <ul className="participants">
-                {controller.state.participants.map(
-                  (participant, index) => (
-                    <li key={`${participant.displayName}-${index}`}>
-                      <span className="avatar" aria-hidden="true">
-                        {initial(participant.displayName)}
-                      </span>
+                {onlineParticipants.map((participant, index) => (
+                  <li key={`${participant.id ?? participant.displayName}-${index}`}>
+                    <span className="avatar" aria-hidden="true">
+                      {initial(participant.displayName)}
+                    </span>
 
-                      <span className="participant-info">
-                        <strong>{participant.displayName}</strong>
-                        <small>
-                          {participant.role === "host"
-                            ? "ВЕДУЩИЙ"
-                            : "УЧАСТНИК"}
-                        </small>
-                      </span>
+                    <span className="participant-info">
+                      <strong>{participant.displayName}</strong>
+                      <small>
+                        {participant.role === "host" ? "ВЕДУЩИЙ" : "УЧАСТНИК"}
+                      </small>
+                    </span>
 
-                      <span
-                        className={`presence ${
-                          participant.connected
-                            ? "presence--online"
-                            : "presence--offline"
-                        }`}
-                      >
-                        <span className="presence__dot" />
-                        {participant.connected
-                          ? "В СЕТИ"
-                          : "НЕ В СЕТИ"}
-                      </span>
-                    </li>
-                  )
-                )}
+                    <span className="presence presence--online">
+                      <span className="presence__dot" />
+                      В СЕТИ
+                    </span>
+                  </li>
+                ))}
               </ul>
             )}
           </section>
@@ -648,8 +701,8 @@ export function RoomPage({
             <div className="panel-heading">
               <span className="panel-heading__index">05</span>
               <div>
-                <span className="eyebrow">РАДИОЭФИР</span>
-                <h2>Чат экипажа</h2>
+                <span className="eyebrow">БОЛТОВНЯ НА ПЛОТИНЕ</span>
+                <h2>Чат</h2>
               </div>
               <span className="panel-heading__icon" aria-hidden="true">
                 💬
@@ -662,7 +715,7 @@ export function RoomPage({
                   …
                 </span>
                 <div>
-                  <strong>ПОТЕРЯН СИГНАЛ</strong>
+                  <strong>ПРОПУЩЕНО СООБЩЕНИЕ</strong>
                   <p>
                     Ждём сообщение №{controller.chatGap}. Следующие
                     уже в буфере.
@@ -672,9 +725,11 @@ export function RoomPage({
             )}
 
             <div className="messages">
-              {controller.messages.length === 0 ? (
+              {!controller.chatReady ? (
+                <div className="empty-state">Подключаем чат…</div>
+              ) : controller.messages.length === 0 ? (
                 <div className="empty-state">
-                  Эфир тихий. Напишите первое сообщение.
+                  На плотине тихо. Напишите первое сообщение.
                 </div>
               ) : (
                 controller.messages.map((message) => {
@@ -708,8 +763,9 @@ export function RoomPage({
 
             <form className="chat-form" onSubmit={sendMessage}>
               <textarea
+                disabled={!controller.chatReady}
                 value={chatText}
-                placeholder="Сообщение в эфир..."
+                placeholder="Напишите сообщение…"
                 onChange={(event) =>
                   setChatText(event.target.value)
                 }
@@ -723,15 +779,16 @@ export function RoomPage({
                 aria-label="Отправить сообщение"
                 disabled={
                   controller.connectionStatus !== "connected" ||
+                  !controller.chatReady ||
                   controller.pendingChat
                 }
               >
-                {controller.pendingChat ? "…" : "🚀"}
+                {controller.pendingChat ? "…" : "➤"}
               </button>
             </form>
 
             <p className="hint chat-hint">
-              Ctrl + Enter тоже отправляет сообщение.
+              Enter — отправить, Shift + Enter — новая строка.
             </p>
           </section>
         </aside>
