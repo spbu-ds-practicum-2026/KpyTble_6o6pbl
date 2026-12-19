@@ -12,14 +12,17 @@
 <p>Из корня репозитория: <code>python3 -m http.server 8098 --bind 127.0.0.1 --directory integration-tests/gateway-tests</code>.
   Открой <code>http://127.0.0.1:8098/gateway-demo.html</code>. Добавь <code>http://127.0.0.1:8098</code>
   в <code>gateway.allowed-origins</code> и перезапусти Gateway, если адреса там ещё нет.</p>
-<p>Каждый сценарий создаёт отдельную комнату и пытается выполнить выход в конце. Не использует токены из браузера и не выводит свои токены в журнал.
-  Потеря ACK имитируется на стороне стенда. Ленты здесь тестовые, не UI Plotina; Rutube-плеер не запускается.</p>
+<p>Возьми код приглашения из <strong>открытой демо-комнаты</strong>. Стенд входит в неё отдельными участниками:
+  зрители в обычном клиенте увидят переключения видео и сообщения чата. После прогона стенд пытается вывести только своих участников.
+  Отправленные сообщения и изменения видео не откатываются.</p>
+<p>Для 2.1 и 2.2 ведущий заранее включает «Все участники» и ставит текущее видео перед как минимум двумя следующими.
+  Для «Запустить все» после текущего нужны как минимум три видео: 2.1 и 2.2 сдвинут очередь на один шаг каждый.
+  Пока идут проверки, зрителям лучше не менять комнату и не писать в чат. Потеря ACK имитируется стендом;
+  его тестовые ленты не заменяют интерфейс Plotina.</p>
 <form id="settings">
   <label>Gateway HTTP URL <input id="base" type="url" required value="http://localhost:6769"></label>
   <label>Таймаут шага, мс <input id="timeout" type="number" min="1000" max="60000" required value="8000"></label>
-  <label>Видео 1 <input class="video" type="url" value="https://rutube.ru/video/demo-one/"></label>
-  <label>Видео 2 <input class="video" type="url" value="https://rutube.ru/video/demo-two/"></label>
-  <label>Видео 3 <input class="video" type="url" value="https://rutube.ru/video/demo-three/"></label>
+  <label>Код приглашения в демо-комнату <input id="invite" required pattern="[A-Za-z0-9_\-]{1,32}" title="1–32 символа: латинские буквы, цифры, _ и -" autocomplete="off"></label>
   <button type="button" data-run="all">Запустить все</button>
   <button type="button" data-run="2.1">2.1 Повтор</button>
   <button type="button" data-run="2.2">2.2 Reconnect</button>
@@ -118,7 +121,7 @@ class Peer {
   }
 }
 
-function fixture(base, ms) {
+function fixture(base, ms, invite) {
   const ws = new URL('/ws', base);
   ws.protocol = ws.protocol === 'https:' ? 'wss:' : 'ws:';
   const participants = [];
@@ -134,13 +137,13 @@ function fixture(base, ms) {
     return {peer, state: await peer.state()};
   }
   return {
-    async add(name, invite) {
-      const p = {name};
+    async add(name) {
+      const p = {name: `Тест ${name}`};
       participants.push(p);
       const peer = await open(p); // Do not join when the browser's upgrade is rejected.
-      const response = await fetch(new URL(invite ? '/rooms/join' : '/rooms', base), {
+      const response = await fetch(new URL('/rooms/join', base), {
         method: 'POST', headers: {'Content-Type': 'application/json'}, signal: AbortSignal.timeout(ms),
-        body: JSON.stringify(invite ? {display_name: name, invite_code: invite} : {display_name: name, control_mode: 'all'})
+        body: JSON.stringify({display_name: p.name, invite_code: invite})
       });
       check(response.ok, `${name}: HTTP-вход вернул ${response.status}`);
       const entry = await response.json();
@@ -164,14 +167,16 @@ function fixture(base, ms) {
   };
 }
 
-async function retryTest(f, videos, reconnect) {
+async function retryTest(f, reconnect, minRemaining) {
   const a = await f.add('A');
-  const b = await f.add('B', a.entry.invite_code);
+  const b = await f.add('B');
   let peer = a.peer;
-  for (const url of videos) await peer.command('addVideo', {url});
   const initial = await peer.state();
-  check(initial.queue.length === 3 && initial.current_video_id === initial.queue[0].id, 'Ожидались три видео и первое текущее');
-  const second = initial.queue[1].id;
+  check(initial.control_mode === 'all', 'Ведущий должен включить режим «Все участники»');
+  const currentIndex = initial.queue.findIndex(video => video.id === initial.current_video_id);
+  check(currentIndex >= 0 && initial.queue.length - currentIndex - 1 >= minRemaining,
+    `После текущего видео в очереди должно быть ещё минимум ${minRemaining}`);
+  const second = initial.queue[currentIndex + 1].id;
   const command = {type: 'nextVideo', commandId: id(), payload: {}};
   peer.ignoreAck.add(command.commandId);
   const start = b.peer.frames.length;
@@ -184,13 +189,13 @@ async function retryTest(f, videos, reconnect) {
     check(!failure, `Первый nextVideo отклонён: ${failure?.error.code}`);
     return peer.discardedAck.has(command.commandId) ? true : undefined;
   }, peer.ms, 'подавление первого ACK');
-  log(`  Первый ACK отброшен стендом; наблюдатель видит видео 2, версия ${applied.state_version}.`);
+  log(`  Первый ACK отброшен стендом; наблюдатель видит следующее видео, версия ${applied.state_version}.`);
   if (reconnect) {
     await peer.close();
     const resumed = await f.reconnect(a);
     peer = resumed.peer;
-    check(resumed.state.current_video_id === second, 'После reconnect текущее видео не второе');
-    log('  С прежним токеном получили свежий sendState: всё ещё видео 2.');
+    check(resumed.state.current_video_id === second, 'После reconnect текущее видео не то, на которое переключились');
+    log('  С прежним токеном получили свежий sendState: текущее видео не изменилось.');
   } else {
     peer.ignoreAck.delete(command.commandId);
   }
@@ -206,7 +211,7 @@ async function retryTest(f, videos, reconnect) {
 
 async function chatOrder(f, ms) {
   const a = await f.add('A');
-  const peers = [a.peer, (await f.add('B', a.entry.invite_code)).peer, (await f.add('C', a.entry.invite_code)).peer];
+  const peers = [a.peer, (await f.add('B')).peer, (await f.add('C')).peer];
   await Promise.all(peers.map(p => p.readyChat()));
   const first = {type: 'sendMessage', commandId: id(), payload: {text: 'A1'}};
   async function author(p, name) {
@@ -245,7 +250,7 @@ async function chatOrder(f, ms) {
 
 async function chatReconnect(f) {
   const a = await f.add('A');
-  const b = await f.add('B', a.entry.invite_code);
+  const b = await f.add('B');
   await a.peer.readyChat();
   const before = (await b.peer.command('sendMessage', {text: 'до обрыва'})).message.messageSeq;
   await a.peer.frame(x => x.type === 'sendMessage' && x.message.messageSeq === before, 'сообщение до обрыва');
@@ -263,8 +268,8 @@ async function chatReconnect(f) {
 }
 
 const tests = {
-  '2.1': (f, {videos}) => retryTest(f, videos, false),
-  '2.2': (f, {videos}) => retryTest(f, videos, true),
+  '2.1': (f, {all}) => retryTest(f, false, all ? 3 : 2),
+  '2.2': f => retryTest(f, true, 2),
   '2.4': (f, {ms}) => chatOrder(f, ms),
   '2.5': f => chatReconnect(f)
 };
@@ -276,8 +281,9 @@ for (const button of document.querySelectorAll('[data-run]')) button.onclick = a
     return;
   }
   const ms = Number(el('timeout').value);
-  const videos = [...document.querySelectorAll('.video')].map(input => input.value.trim());
-  const selected = button.dataset.run === 'all' ? Object.keys(tests) : [button.dataset.run];
+  const invite = el('invite').value;
+  const all = button.dataset.run === 'all';
+  const selected = all ? Object.keys(tests) : [button.dataset.run];
   const controls = [...el('settings').elements];
   controls.forEach(node => { node.disabled = true; });
   el('log').textContent = '';
@@ -285,9 +291,9 @@ for (const button of document.querySelectorAll('[data-run]')) button.onclick = a
   try {
     for (const scenario of selected) {
       log(`${scenario} — запуск`);
-      const f = fixture(base, ms);
+      const f = fixture(base, ms, invite);
       try {
-        await tests[scenario](f, {ms, videos});
+        await tests[scenario](f, {ms, all});
         passed++;
         log(`${scenario} — PASS`);
       } catch (e) { log(`${scenario} — FAIL: ${e.message}`); }
