@@ -349,8 +349,11 @@ public class GatewayWebSocketHandler extends TextWebSocketHandler {
       CloseStatus status = null;
       synchronized (connection) {
         if (!connection.socket.isOpen() || connection.deliveryFailed) status = CloseStatus.SERVER_ERROR;
-        else if ((connection.pigId != null && now - connection.pigSentAt >= heartbeatTimeout)
-            || (!connection.ready && now - connection.openedAt >= heartbeatTimeout)) {
+        else if (connection.pigId != null && now - connection.pigSentAt >= heartbeatTimeout) {
+          log.info("WebSocket pong timeout: roomId={} connectionId={} pigId={} waitedMs={}",
+              logValue(connection.roomId), connection.socket.getId(), connection.pigId, now - connection.pigSentAt);
+          status = CloseStatus.SESSION_NOT_RELIABLE;
+        } else if (!connection.ready && now - connection.openedAt >= heartbeatTimeout) {
           status = CloseStatus.SESSION_NOT_RELIABLE;
         } else if (connection.pigId == null) {
           connection.pigId = UUID.randomUUID().toString();
