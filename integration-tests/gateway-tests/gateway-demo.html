@@ -9,16 +9,7 @@
   pre { white-space: pre-wrap; background: #f1f3f5; padding: 1rem; min-height: 8rem; }
 </style>
 <h1>Plotina — проверки Gateway</h1>
-<p>Из корня репозитория: <code>python3 -m http.server 8098 --bind 127.0.0.1 --directory integration-tests/gateway-tests</code>.
-  Открой <code>http://127.0.0.1:8098/gateway-demo.html</code>. Добавь <code>http://127.0.0.1:8098</code>
-  в <code>gateway.allowed-origins</code> и перезапусти Gateway, если адреса там ещё нет.</p>
-<p>Возьми код приглашения из <strong>открытой демо-комнаты</strong>. Стенд входит в неё отдельными участниками:
-  зрители в обычном клиенте увидят переключения видео и сообщения чата. После прогона стенд пытается вывести только своих участников.
-  Отправленные сообщения и изменения видео не откатываются.</p>
-<p>Для 2.1 и 2.2 ведущий заранее включает «Все участники» и ставит текущее видео перед как минимум двумя следующими.
-  Для «Запустить все» после текущего нужны как минимум три видео: 2.1 и 2.2 сдвинут очередь на один шаг каждый.
-  Пока идут проверки, зрителям лучше не менять комнату и не писать в чат. Потеря ACK имитируется стендом;
-  его тестовые ленты не заменяют интерфейс Plotina.</p>
+<p>Запуск в существующей комнате. Сообщения и переключения не откатываются.</p>
 <form id="settings">
   <label>Gateway HTTP URL <input id="base" type="url" required value="http://localhost:6769"></label>
   <label>Таймаут шага, мс <input id="timeout" type="number" min="1000" max="60000" required value="8000"></label>
@@ -34,6 +25,15 @@
 'use strict';
 const el = id => document.getElementById(id);
 const log = text => { el('log').textContent += text + '\n'; };
+// Only caller-selected evidence, with compact projections of the actual wire frames.
+function wire(peer, direction, frame, note = '') {
+  const {type, commandId, requestId, payload, duplicate, state, initialMessageSeq, message, error} = frame;
+  const view = {type, commandId, requestId, payload, duplicate, initialMessageSeq,
+    state: state && {current_video_id: state.current_video_id, state_version: state.state_version},
+    message: message && {messageSeq: message.messageSeq, text: message.text},
+    error: error && {code: error.code}};
+  log(`${new Date().toISOString().slice(11, 23)} ${peer.name} ${direction} ${JSON.stringify(view)}${note ? ' ' + note : ''}`);
+}
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const id = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
 function check(condition, label) { if (!condition) throw new Error(label); }
@@ -65,6 +65,7 @@ class Peer {
       }
       if (frame.type === 'commandConfirm' && this.ignoreAck.has(frame.commandId) && !frame.error) {
         this.discardedAck.add(frame.commandId);
+        wire(this, '←', frame, '[ACK отброшен стендом]');
         return;
       }
       this.frames.push(frame);
@@ -88,31 +89,36 @@ class Peer {
       check(this.socket.readyState < WebSocket.CLOSING, `${this.name}: WS не открылся; проверь адрес и Origin ${location.origin}`);
     }, this.ms, `${this.name}: открытие WS`);
   }
-  send(frame) { this.socket.send(JSON.stringify({...frame, token: this.entry.token})); }
-  async frame(predicate, label, start = 0) {
-    return waitFor(() => {
+  send(frame, trace = true) {
+    this.socket.send(JSON.stringify({...frame, token: this.entry.token}));
+    if (trace && frame.type !== 'leaveRoom') wire(this, '→', frame);
+  }
+  async frame(predicate, label, start = 0, trace = true) {
+    const frame = await waitFor(() => {
       const result = this.frames.slice(start).find(predicate);
       if (result) return result;
       check(this.socket.readyState === WebSocket.OPEN, `${this.name}: WS закрыт, ожидалось ${label}`);
     }, this.ms, `${this.name}: ${label}`);
+    if (trace) wire(this, '←', frame);
+    return frame;
   }
-  async state() {
+  async state(trace = true) {
     const requestId = id();
     const start = this.frames.length;
-    this.send({type: 'getState', payload: {}, roomId: this.entry.room_id, requestId});
-    const reply = await this.frame(f => (f.type === 'sendState' && f.requestId === requestId) || f.error, 'ответ getState', start);
+    this.send({type: 'getState', payload: {}, roomId: this.entry.room_id, requestId}, trace);
+    const reply = await this.frame(f => (f.type === 'sendState' && f.requestId === requestId) || f.error, 'ответ getState', start, trace);
     check(!reply.error, `${this.name}: getState: ${reply.error?.code}`);
     return reply.state;
   }
-  async ack(commandId) {
-    const reply = await this.frame(f => f.type === 'commandConfirm' && f.commandId === commandId, 'commandConfirm');
+  async ack(commandId, trace = true) {
+    const reply = await this.frame(f => f.type === 'commandConfirm' && f.commandId === commandId, 'commandConfirm', 0, trace);
     check(!reply.error, `${this.name}: команда отклонена: ${reply.error?.code}`);
     return reply;
   }
   command(type, payload = {}) {
     const commandId = id();
     this.send({type, payload, commandId});
-    return this.ack(commandId);
+    return this.ack(commandId, type !== 'leaveRoom');
   }
   readyChat() { return this.frame(f => Number.isSafeInteger(f.initialMessageSeq), 'initialMessageSeq'); }
   close() {
@@ -149,7 +155,7 @@ function fixture(base, ms, invite) {
       const entry = await response.json();
       check(entry.token && entry.room_id && entry.invite_code, `${name}: неполный ответ HTTP-входа`);
       peer.entry = p.entry = entry;
-      await peer.state();
+      await peer.state(false);
       return p;
     },
     reconnect: init,
@@ -189,13 +195,11 @@ async function retryTest(f, reconnect, minRemaining) {
     check(!failure, `Первый nextVideo отклонён: ${failure?.error.code}`);
     return peer.discardedAck.has(command.commandId) ? true : undefined;
   }, peer.ms, 'подавление первого ACK');
-  log(`  Первый ACK отброшен стендом; наблюдатель видит следующее видео, версия ${applied.state_version}.`);
   if (reconnect) {
     await peer.close();
     const resumed = await f.reconnect(a);
     peer = resumed.peer;
     check(resumed.state.current_video_id === second, 'После reconnect текущее видео не то, на которое переключились');
-    log('  С прежним токеном получили свежий sendState: текущее видео не изменилось.');
   } else {
     peer.ignoreAck.delete(command.commandId);
   }
@@ -206,7 +210,6 @@ async function retryTest(f, reconnect, minRemaining) {
     'Повтор должен вернуть сохранённый результат с duplicate=true');
   const after = await peer.state();
   check(after.current_video_id === second && after.state_version === before.state_version, 'Повтор изменил текущее видео или версию');
-  log(`  ${command.commandId}: duplicate=true; нет второго переключения или изменения версии.`);
 }
 
 async function chatOrder(f, ms) {
@@ -230,7 +233,9 @@ async function chatOrder(f, ms) {
   check(texts.length === 4 && new Set(texts).size === 4 && ['A', 'B'].every(n => texts.includes(n+'1') && texts.includes(n+'2') &&
     texts.indexOf(n+'1') < texts.indexOf(n+'2')), 'Неверный порядок сообщений авторов');
   for (const p of peers) {
-    log(`  ${p.name}: ${JSON.stringify(p.feed)}`);
+    for (const [seq] of p.feed) {
+      await p.frame(x => x.type === 'sendMessage' && x.message.messageSeq === seq, `сообщение №${seq}`);
+    }
     check(JSON.stringify(p.feed) === expected, 'Ленты отличаются');
   }
   const origin = peers[0];
@@ -245,7 +250,6 @@ async function chatOrder(f, ms) {
     await p.frame(x => x.type === 'sendMessage' && x.message.messageSeq === marker, 'контрольное сообщение после повтора', starts[index]);
     check(JSON.stringify(p.feed.slice(0, -1)) === expected && p.feed.at(-1)[0] === marker, `${p.name}: повтор изменил ленту`);
   }
-  log(`  Повтор A1 сохранил №${seq}; ленты не изменились. Контрольное сообщение получило следующий номер.`);
 }
 
 async function chatReconnect(f) {
@@ -264,7 +268,6 @@ async function chatReconnect(f) {
   await peer.frame(x => x.type === 'sendMessage' && x.message.messageSeq === next, 'сообщение после возврата');
   check(!peer.frames.some(x => x.type === 'sendMessage' && x.message.messageSeq <= peer.baseline), 'Сокет получил старую историю');
   check(peer.feed.length === 1 && peer.feed[0][0] === next, 'В новой ленте должно быть только сообщение после возврата');
-  log(`  До обрыва №${before}; пропущены ${missed.join(', ')}; новая граница ${peer.baseline}; лента: ${JSON.stringify(peer.feed)}.`);
 }
 
 const tests = {
