@@ -17,9 +17,17 @@ func TestRussianSeedDictionary(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatal("missing dictionary literal")
 	}
-	words := strings.Split(strings.TrimSpace(parts[1]), "\n")
+	// Match PostgreSQL's explicit btrim character set, not Go TrimSpace:
+	// btrim(text) alone only removes spaces and left empty dictionary rows.
+	if !strings.Contains(parts[2], ", E' \\t\\r\\n'), E'\\n')) AS word") {
+		t.Fatal("SQL must trim line endings before splitting dictionary rows")
+	}
+	words := strings.Split(strings.Trim(parts[1], " \t\r\n"), "\n")
 	seen := make(map[string]bool)
 	for _, word := range words {
+		if strings.TrimSpace(word) == "" {
+			t.Fatal("empty dictionary row")
+		}
 		if seen[word] {
 			t.Fatalf("duplicate seed %q", word)
 		}

@@ -189,12 +189,12 @@ WITH source AS (
 ёбнуло
 ёбнут
 ёбнуть
-$dictionary$), E'\n')) AS word
+$dictionary$, E' \t\r\n'), E'\n')) AS word
 ), variants AS (
     SELECT word FROM source
     UNION
     SELECT replace(word, 'ё', 'е') FROM source
 )
 INSERT INTO chat_censored_words (word)
-SELECT word FROM variants
+SELECT word FROM variants WHERE btrim(word, E' \t\r\n') <> ''
 ON CONFLICT (word) DO NOTHING;
