@@ -101,6 +101,22 @@ func TestPostgresCensorshipAndRecovery(t *testing.T) {
 	}
 }
 
+func TestPostgresRussianDictionarySeed(t *testing.T) {
+	pool, _ := setupDatabase(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM chat_censored_words WHERE word <> 'КрутыеБобры'").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 231 {
+		t.Fatalf("seed entries=%d, want 231", count)
+	}
+	if err := migrations.Apply(ctx, pool); err != nil {
+		t.Fatal("repeat migration:", err)
+	}
+}
+
 func TestPostgresUpgradePreservesExistingMessages(t *testing.T) {
 	pool, _ := setupDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
