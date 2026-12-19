@@ -19,7 +19,7 @@ services:
     build: .
     environment:
       ROOM_DATABASE_URL: postgresql+asyncpg://room:room@db:5432/roomdb
-      ROOM_INVITE_BASE_URL: http://192.168.0.13:6661/rooms
+      ROOM_INVITE_BASE_URL: http://10.95.38.227:6661/rooms
       ROOM_HOST_DISCONNECT_GRACE_SECONDS: "10"
       ROOM_AUTO_CREATE_TABLES: "true"
     ports:

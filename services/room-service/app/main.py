@@ -1,4 +1,5 @@
 import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -19,7 +20,17 @@ from app.errors import DomainError
 from app.runtime import RoomLockRegistry, Runtime
 from app.services.handover import HandoverManager
 
-logging.basicConfig(level=logging.INFO)
+log_formatter = logging.Formatter(
+    fmt="%(asctime)s.%(msecs)03dZ %(levelname)s:%(name)s:%(message)s",
+    datefmt="%Y-%m-%dT%H:%M:%S",
+)
+log_formatter.converter = time.gmtime
+log_handler = logging.StreamHandler()
+log_handler.setFormatter(log_formatter)
+logging.basicConfig(level=logging.INFO, handlers=[log_handler])
+for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    for handler in logging.getLogger(logger_name).handlers:
+        handler.setFormatter(log_formatter)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
