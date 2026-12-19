@@ -44,7 +44,7 @@ python integration-tests/gonka-test/run_2_11.py
 - Создаёт 2 новых участника (Bob, Carol) по `invite_code`.
 - Проверяет, что комната в режиме `all`.
 - Читает состояние комнаты (`state_version` до теста).
-- Одновременно отправляет два `add_video` от Bob и Carol с разными URL (`ALPHA-<id>` и `BRAVO-<id>`) и разными `command_id` (общий `asyncio.Event` + `asyncio.gather`; первый ответ не ждётся). В интерфейсе они отображаются как `Rutube ALPHA-...` и `Rutube BRAVO-...`.
+- Одновременно отправляет два `add_video` от Bob и Carol с разными URL (`BOB-<id>` от Bob и `CAROL-<id>` от Carol) и разными `command_id` (общий `asyncio.Event` + `asyncio.gather`; первый ответ не ждётся). В интерфейсе они отображаются как `Rutube BOB-...` и `Rutube CAROL-...`.
 - Печатает оба ответа и итоговый state.
 - После теста делает `leave` для Bob и Carol.
 
