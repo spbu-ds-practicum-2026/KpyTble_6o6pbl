@@ -7,7 +7,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.enums import ParticipantRole, RoomStatus
-from app.integrations.events import EventPublisher, publish_state_change
 from app.models import Participant, Room
 from app.repository import load_room
 from app.schemas import RoomState
@@ -59,12 +58,10 @@ class HandoverManager:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         locks,
-        events: EventPublisher,
         settings: Settings,
     ) -> None:
         self._session_factory = session_factory
         self._locks = locks
-        self._events = events
         self._grace_seconds = settings.host_disconnect_grace_seconds
         self._tasks: dict[uuid.UUID, asyncio.Task] = {}
 
@@ -101,9 +98,7 @@ class HandoverManager:
     ) -> None:
         try:
             await asyncio.sleep(self._grace_seconds)
-            state = await self.process(room_id, participant_id, connection_generation)
-            if state is not None:
-                await publish_state_change(self._events, room_id, state, "host_changed")
+            await self.process(room_id, participant_id, connection_generation)
         except asyncio.CancelledError:
             return
         except Exception:

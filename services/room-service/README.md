@@ -13,9 +13,6 @@ SQLite. Полный формат обмена описан в [api-contract.md]
 
 ### Вариант A — Docker Compose
 
-Да, команда `docker compose up --build` осталась рабочей. Запускайте её из каталога
-`services/room-service`:
-
 ```powershell
 cd C:\_IT\code\KpyTble_6o6pbl\services\room-service
 docker compose up --build
@@ -30,7 +27,6 @@ Compose поднимает два контейнера:
 
 ```text
 ROOM_DATABASE_URL=postgresql+asyncpg://room:room@db:5432/roomdb
-ROOM_EVENT_PUBLISHER=logging
 ROOM_AUTO_CREATE_TABLES=true
 ```
 
@@ -58,7 +54,6 @@ python -m pip install -r requirements-dev.txt
 
 $env:ROOM_DATABASE_URL="sqlite+aiosqlite:///./room.db"
 $env:ROOM_AUTO_CREATE_TABLES="true"
-$env:ROOM_EVENT_PUBLISHER="logging"
 
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
@@ -78,7 +73,6 @@ source .venv/bin/activate
 pip install -r requirements-dev.txt
 ROOM_DATABASE_URL="sqlite+aiosqlite:///./room.db" \
 ROOM_AUTO_CREATE_TABLES=true \
-ROOM_EVENT_PUBLISHER=logging \
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -329,7 +323,7 @@ $result | ConvertTo-Json -Depth 8
   Повтор с тем же `command_id` возвращает сохранённый `state` и
   `duplicate: true`, не применяя действие второй раз.
 
-Ответ команды и событие для API Gateway содержат один и тот же снимок `state`.
+Ответ команды содержит полный снимок `state`. Актуальное состояние также доступно через `GET /rooms/{room_id}`.
 
 ---
 
@@ -338,8 +332,8 @@ $result | ConvertTo-Json -Depth 8
 `POST /rooms/{room_id}/leave` возвращает `{"left": true}`.
 
 - Если вышел ведущий, роль сразу получает самый ранний подключённый участник.
-- Когда вышел последний участник, комната получает `status: "closed"` и
-  событие `room_closed`; новые команды и `joinRoom` отклоняются с `409
+- Когда вышел последний участник, комната получает `status: "closed"`;
+  новые команды и `joinRoom` отклоняются с `409
   room_closed`.
 - Повторный `/leave` тем же токеном возвращает `401 unauthorized`.
 - При потере соединения ведущего роль передаётся через 10 секунд;
@@ -347,37 +341,6 @@ $result | ConvertTo-Json -Depth 8
 - Отдельного API удаления комнаты нет: закрытие наступает только после выхода
   последнего участника. Для полной очистки удалите `room.db` (локально) или
   выполните `docker compose down -v`.
-
----
-
-## События для API Gateway
-
-После каждой зафиксированной в БД Room Service отправляет событие:
-
-```json
-{
-  "type": "room_state_changed",
-  "room_id": "637c191e-49bf-453f-a335-5dc47b2ca6f8",
-  "state_version": 3,
-  "reason": "playpause",
-  "state": {"status": "active", "control_mode": "host_only", "censorship_enabled": false, "state_version": 3, "current_video_id": "video-1", "playback": {"video_id": "video-1", "position_seconds": 0, "is_playing": true}, "queue": [{"id": "video-1", "url": "https://rutube.ru/video/abc123/", "position": 0}], "participants": [{"id": "4452c2ec-24aa-48eb-934f-12f3869e53f1", "display_name": "Alice", "role": "host", "connected": true}]}
-}
-```
-
-Настройки:
-
-- `ROOM_EVENT_PUBLISHER=http` (по умолчанию) — HTTP POST на
-  `ROOM_API_EVENTS_URL` (по умолчанию
-  `http://api-gateway:8080/internal/room-events`);
-- `ROOM_EVENT_PUBLISHER=logging` — только лог, для локальной отладки;
-  именно это значение используется в `docker-compose.yml`;
-- `ROOM_EVENT_PUBLISHER=null` — события не отправляются, используется в тестах.
-
-Для режима `http` принимающая сторона должна реализовать
-`POST /internal/room-events` и отвечать `202`. Ошибка доставки события
-логируется и не откатывает состояние: Gateway может получить актуальный снимок
-через `GET /rooms/{room_id}`. Повтор команды с `duplicate: true` событие не
-порождает.
 
 ---
 
@@ -417,16 +380,5 @@ python -m compileall -q app
 Для Linux/macOS те же команды запускаются с `python3` после активации venv.
 Тесты проверяют создание и подключение по коду, форму снимка из контракта,
 очередь вместе с текущим видео, `playpause`, идемпотентность, права, передачу
-роли, закрытие комнаты при последнем выходе и публикацию событий.
+роли и закрытие комнаты при последнем выходе.
 
----
-
-## Ограничения прототипа
-
-- Один экземпляр сервиса: блокировки и grace-таймеры живут в памяти.
-- Таймеры передач роли не переживают перезапуск; состояние комнат при этом
-  сохраняется в БД.
-- `auto_create_tables=true` создаёт таблицы при старте; для production нужны
-  миграции.
-- `/internal/*` рассчитан на доверенную внутреннюю сеть.
-- Длительность видео неизвестна: сервер не ограничивает позицию сверху.

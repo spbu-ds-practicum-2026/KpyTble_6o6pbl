@@ -111,7 +111,7 @@ async def main() -> int:
         "room_id": room_id,
         "token": bob_token,
         "command_id": f"2.10-add-bob-{run_id}",
-        "payload": {"url": f"https://rutube.ru/video/ALPHA-{run_id}/"},
+        "payload": {"url": f"https://rutube.ru/video/BOB-{run_id}/"},
         "start": start,
     }
     cmd_carol = {
@@ -119,7 +119,7 @@ async def main() -> int:
         "room_id": room_id,
         "token": carol_token,
         "command_id": f"2.10-add-carol-{run_id}",
-        "payload": {"url": f"https://rutube.ru/video/BRAVO-{run_id}/"},
+        "payload": {"url": f"https://rutube.ru/video/CAROL-{run_id}/"},
         "start": start,
     }
 
